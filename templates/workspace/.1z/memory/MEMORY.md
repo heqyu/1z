@@ -1,0 +1,1 @@
+- [提交前验证](project_testing.md) — 提交前运行 cargo test --workspace 和 cargo clippy --workspace --all-targets

@@ -1,0 +1,22 @@
+[package]
+name = "onez-desktop"
+description = "1z desktop: a fast native coding-agent app built with CPUI on top of pi-rust."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "1z"
+path = "src/main.rs"
+
+[dependencies]
+cpui.workspace = true
+onez-core = { path = "../onez-core" }
+serde_json.workspace = true
+
+[dev-dependencies]
+cpui-render.workspace = true
+cpui-test.workspace = true
+rpi-ai.workspace = true
+rpi-agent.workspace = true

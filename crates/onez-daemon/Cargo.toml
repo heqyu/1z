@@ -1,0 +1,14 @@
+[package]
+name = "onez-daemon"
+description = "1z background daemon: hosts agent runs and session persistence for UI/CLI frontends."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "1z-daemon"
+path = "src/main.rs"
+
+[dependencies]
+onez-core = { path = "../onez-core" }
