@@ -1626,7 +1626,8 @@ impl OnezApp {
                         ui.text(&shown)
                             .selectable()
                             .line_height(22.0)
-                            .font(theme::CHAT_FONT);
+                            .font(theme::CHAT_FONT)
+                            .w_fill();
                     }
                 });
                 ui.row().gap(2).items_center().children(|ui| {
