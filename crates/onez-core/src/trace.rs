@@ -16,6 +16,8 @@ pub struct TraceSummary {
     pub turns: u64,
     pub model_ms: Option<u64>,
     pub tool_ms: Option<u64>,
+    /// Number of model responses recorded in the conversation.
+    pub model_calls: u64,
     pub wait_user_ms: u64,
     pub first_reply_ms: Option<u64>,
     pub first_token_ms: Option<u64>,
@@ -134,6 +136,12 @@ pub fn summarize_session(session: &Session, now_ms: Option<i64>) -> TraceSummary
     let total_ms = total_turn_duration(session, now_ms);
     let trace = &session.trace;
     let totals = transcript_totals(&session.messages);
+    // Every assistant message is one model response.
+    let model_calls = session
+        .messages
+        .iter()
+        .filter(|message| matches!(message, AgentMessage::Assistant(_)))
+        .count() as u64;
     let tool_calls = totals
         .tool_calls
         .saturating_add(trace.compacted_tool_calls);
@@ -177,6 +185,7 @@ pub fn summarize_session(session: &Session, now_ms: Option<i64>) -> TraceSummary
         turns,
         model_ms,
         tool_ms,
+        model_calls,
         wait_user_ms: trace.wait_user_ms,
         first_reply_ms,
         first_token_ms,

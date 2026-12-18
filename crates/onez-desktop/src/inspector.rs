@@ -1331,8 +1331,22 @@ impl OnezApp {
                         .unwrap_or_else(|| "—".into()),
                     None,
                 );
-                stat_block(ui, "输入", &util::format_token_count(summary.input_tokens), None);
-                stat_block(ui, "输出", &util::format_token_count(summary.output_tokens), None);
+                stat_block(ui, "模型调用", &format!("{} 次", summary.model_calls), None);
+            });
+            ui.row().w_fill().gap(6).items_start().children(|ui| {
+                stat_block(
+                    ui,
+                    "输入",
+                    &util::format_token_count(summary.input_tokens),
+                    None,
+                );
+                stat_block(
+                    ui,
+                    "输出",
+                    &util::format_token_count(summary.output_tokens),
+                    None,
+                );
+                stat_block(ui, "工具调用", &format!("{} 次", summary.tool_calls), None);
             });
         });
 
@@ -1465,6 +1479,14 @@ impl OnezApp {
                         .muted()
                         .w_fill()
                         .truncate();
+                        let turn_calls = turn
+                            .events
+                            .iter()
+                            .filter(|event| event.kind == TraceEventKind::Tool)
+                            .count();
+                        ui.text(format!("{} 次调用", turn_calls))
+                            .text_size(11.0)
+                            .muted();
                         ui.text(format!("{} 个事件", events.len()))
                             .text_size(11.0)
                             .muted();
