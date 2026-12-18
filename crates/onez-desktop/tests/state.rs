@@ -459,7 +459,7 @@ fn composer_drafts_are_kept_per_conversation() {
 }
 
 #[test]
-fn sidebar_filters_by_favorites_and_tags_and_persists_marks() {
+fn sidebar_tags_are_preset_colors_and_persist() {
     let fx = fixture("session-tags");
     let mut app = OnezApp::new(fx.paths.clone());
     let a = fx.active_id.clone();
@@ -469,34 +469,24 @@ fn sidebar_filters_by_favorites_and_tags_and_persists_marks() {
     let b = session_b.id.clone();
     app.refresh_summaries();
 
-    // Star one session and tag another; both persist in the session store.
-    app.toggle_session_favorite(&a);
-    app.toggle_session_tag(&b, "important");
-    assert!(app.store.load(&a).unwrap().favorite);
-    assert_eq!(app.store.load(&b).unwrap().tags, vec!["important".to_string()]);
+    // Preset color tags persist in the session store and are listed in summaries.
+    app.toggle_session_tag(&a, "red");
+    app.toggle_session_tag(&b, "green");
+    assert_eq!(app.store.load(&a).unwrap().tags, vec!["red".to_string()]);
+    assert_eq!(app.store.load(&b).unwrap().tags, vec!["green".to_string()]);
     let listed = app.store.list();
-    assert!(listed.iter().any(|s| s.id == a && s.favorite));
-    assert!(listed.iter().any(|s| s.id == b && s.tags == vec!["important".to_string()]));
+    assert!(listed.iter().any(|s| s.id == a && s.tags == vec!["red".to_string()]));
+    assert!(listed.iter().any(|s| s.id == b && s.tags == vec!["green".to_string()]));
 
-    // Filtering restricts the list to favorites or to a tag; toggling off clears it.
-    app.session_filter = onez_desktop::app::SessionFilter::Favorites;
-    let favorites = app.apply_session_filter(app.summaries.clone());
-    assert_eq!(favorites.len(), 1);
-    assert_eq!(favorites[0].id, a);
-    app.session_filter = onez_desktop::app::SessionFilter::Tag("important".into());
-    let tagged = app.apply_session_filter(app.summaries.clone());
-    assert_eq!(tagged.len(), 1);
-    assert_eq!(tagged[0].id, b);
-    assert_eq!(app.session_filter_count(&onez_desktop::app::SessionFilter::Tag("important".into())), 1);
+    // Toggle off removes the tag again.
+    app.toggle_session_tag(&a, "red");
+    assert!(app.store.load(&a).unwrap().tags.is_empty());
 
-    app.toggle_session_tag(&b, "important");
-    assert!(app.store.load(&b).unwrap().tags.is_empty());
-    app.toggle_session_favorite(&a);
-    assert!(!app.store.load(&a).unwrap().favorite);
-
-    // Default tags are available from the config.
-    assert!(app.session_tag("important").is_some());
-    assert_eq!(app.session_tag_name("important"), "重要");
+    // Seven preset colors are available with stable names and solid colors.
+    assert_eq!(onez_core::session::SESSION_TAGS.len(), 7);
+    assert_eq!(OnezApp::session_tag_name("red"), "红色");
+    assert!(OnezApp::session_tag("purple").is_some());
+    assert!(OnezApp::session_tag("missing").is_none());
     let _ = fs::remove_dir_all(fx.root);
 }
 

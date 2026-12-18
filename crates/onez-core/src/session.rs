@@ -58,23 +58,16 @@ pub struct Session {
     /// Skill names disabled for this session only (excluded from the model prompt).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<String>,
-    /// Persistent session goal set via `/goal`; injected into the system prompt for later turns.
+    /// Goal injected into the current run; cleared automatically once the run completes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
-    /// Plain-color tag ids assigned to this session (see [`SessionTags`]); shown as colored
-    /// dots in the sidebar and filterable there.
+    /// Preset color tag ids assigned to this session (see [`SESSION_TAGS`]); shown as colored
+    /// dots in the sidebar and grouped under the tag tab.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// Whether the session is starred (favorited) and shown by the sidebar's favorites filter.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub favorite: bool,
     /// Timing/phase metrics captured while runs execute in the daemon.
     #[serde(default, skip_serializing_if = "SessionTrace::is_empty")]
     pub trace: SessionTrace,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 /// Persisted timing/phase metrics for a session, recorded incrementally by the daemon.
@@ -238,7 +231,6 @@ impl Session {
             disabled_skills: Vec::new(),
             goal: None,
             tags: Vec::new(),
-            favorite: false,
             trace: SessionTrace::default(),
         }
     }
@@ -254,7 +246,6 @@ impl Session {
             message_count: self.messages.len(),
             parent_id: self.parent_id.clone(),
             tags: self.tags.clone(),
-            favorite: self.favorite,
         }
     }
 
@@ -299,50 +290,58 @@ pub struct SessionSummary {
     pub updated_at: i64,
     pub message_count: usize,
     pub parent_id: Option<String>,
-    /// Tag ids assigned to the session (colored dots in the sidebar).
+    /// Preset color tag ids assigned to the session (colored dots in the sidebar).
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Whether the session is starred.
-    #[serde(default)]
-    pub favorite: bool,
 }
 
-/// A user-defined session tag: a short name shown in menus plus a solid dot color used to mark
-/// tagged sessions in the sidebar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A preset solid-color tag that can be attached to a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionTag {
-    pub id: String,
-    pub name: String,
-    /// `0xRRGGBB` shown as a solid dot in the sidebar and in tag menus.
+    pub id: &'static str,
+    pub name: &'static str,
+    /// `0xRRGGBB` shown as a solid dot in the sidebar and tag menus.
     pub color: u32,
 }
 
-/// Default tag set available in every workspace. Users can rename, recolor or delete them in
-/// `config.session_tags`.
-pub fn default_session_tags() -> Vec<SessionTag> {
-    vec![
-        SessionTag {
-            id: "important".into(),
-            name: "重要".into(),
-            color: 0xd9483b,
-        },
-        SessionTag {
-            id: "in-progress".into(),
-            name: "进行中".into(),
-            color: 0x3b6ef5,
-        },
-        SessionTag {
-            id: "todo".into(),
-            name: "待处理".into(),
-            color: 0xc47a15,
-        },
-        SessionTag {
-            id: "done".into(),
-            name: "已完成".into(),
-            color: 0x2e9e6b,
-        },
-    ]
-}
+/// The seven preset color tags available in the sidebar's tag tab and context menu.
+pub const SESSION_TAGS: [SessionTag; 7] = [
+    SessionTag {
+        id: "red",
+        name: "红色",
+        color: 0xd9483b,
+    },
+    SessionTag {
+        id: "orange",
+        name: "橙色",
+        color: 0xe07b2f,
+    },
+    SessionTag {
+        id: "yellow",
+        name: "黄色",
+        color: 0xd9a521,
+    },
+    SessionTag {
+        id: "green",
+        name: "绿色",
+        color: 0x2e9e6b,
+    },
+    SessionTag {
+        id: "teal",
+        name: "青色",
+        color: 0x1a9ac4,
+    },
+    SessionTag {
+        id: "blue",
+        name: "蓝色",
+        color: 0x3b6ef5,
+    },
+    SessionTag {
+        id: "purple",
+        name: "紫色",
+        color: 0x8b5cf6,
+    },
+];
 
 /// Extracts plain text from a user message.
 pub fn user_message_text(message: &UserMessage) -> String {
@@ -674,7 +673,6 @@ fn fork_meta(source: &Session) -> Session {
         disabled_skills: source.disabled_skills.clone(),
         goal: source.goal.clone(),
         tags: Vec::new(),
-        favorite: false,
         trace: SessionTrace::default(),
     }
 }
@@ -895,7 +893,6 @@ fn open_connection(path: &Path) -> Connection {
              goal TEXT,
              model_config TEXT NOT NULL DEFAULT '{}',
              tags TEXT NOT NULL DEFAULT '[]',
-             favorite INTEGER NOT NULL DEFAULT 0,
              trace TEXT NOT NULL DEFAULT '{}',
              message_count INTEGER NOT NULL DEFAULT 0
          );
@@ -930,24 +927,17 @@ fn open_connection(path: &Path) -> Connection {
             [],
         );
     }
-    // Add the label/favorite columns to databases created before they existed.
-    let mut existing_columns: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Ok(mut stmt) = conn.prepare("PRAGMA table_info(sessions)") {
-        if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) {
-            for name in rows.filter_map(Result::ok) {
-                existing_columns.insert(name);
-            }
-        }
-    }
-    if !existing_columns.contains("tags") {
+    // Add the tag column to databases created before it existed.
+    let has_tags = conn
+        .prepare("PRAGMA table_info(sessions)")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .map(|rows| rows.filter_map(Result::ok).any(|name| name == "tags"))
+        })
+        .unwrap_or(false);
+    if !has_tags {
         let _ = conn.execute(
             "ALTER TABLE sessions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'",
-            [],
-        );
-    }
-    if !existing_columns.contains("favorite") {
-        let _ = conn.execute(
-            "ALTER TABLE sessions ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0",
             [],
         );
     }
@@ -958,7 +948,7 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
     let mut stmt = conn
         .prepare(
             "SELECT id, title, workspace, created_at, updated_at, model, parent_id,
-                    disabled_mcps, disabled_skills, goal, trace, model_config, tags, favorite
+                    disabled_mcps, disabled_skills, goal, trace, model_config, tags
              FROM sessions WHERE id = ?1",
         )
         .map_err(db_err)?;
@@ -978,7 +968,6 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
                 row.get::<_, String>(10)?,
                 row.get::<_, String>(11)?,
                 row.get::<_, String>(12)?,
-                row.get::<_, i64>(13)?,
             ))
         })
         .optional()
@@ -997,7 +986,6 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         trace,
         model_config,
         tags,
-        favorite,
     )) = row
     else {
         return Ok(None);
@@ -1017,7 +1005,6 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         disabled_skills: serde_json::from_str(&disabled_skills).unwrap_or_default(),
         goal,
         tags: serde_json::from_str(&tags).unwrap_or_default(),
-        favorite: favorite != 0,
         trace: serde_json::from_str(&trace).unwrap_or_default(),
     }))
 }
@@ -1040,8 +1027,8 @@ fn write_session_row(
     tx.execute(
         "INSERT INTO sessions (id, title, workspace, created_at, updated_at, model, parent_id,
                                disabled_mcps, disabled_skills, goal, trace, model_config,
-                               tags, favorite, message_count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                               tags, message_count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT(id) DO UPDATE SET
              title = excluded.title,
              workspace = excluded.workspace,
@@ -1055,7 +1042,6 @@ fn write_session_row(
              trace = excluded.trace,
              model_config = excluded.model_config,
              tags = excluded.tags,
-             favorite = excluded.favorite,
              message_count = excluded.message_count",
         params![
             session.id,
@@ -1071,7 +1057,6 @@ fn write_session_row(
             trace,
             model_config,
             tags,
-            if session.favorite { 1i64 } else { 0i64 },
             message_count as i64,
         ],
     )
@@ -1290,20 +1275,15 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Persists a session's label ids and favorite flag without touching its transcript.
-    pub fn set_session_marks(
-        &self,
-        id: &str,
-        tags: &[String],
-        favorite: bool,
-    ) -> Result<(), String> {
+    /// Persists a session's tag ids without touching its transcript.
+    pub fn set_session_tags(&self, id: &str, tags: &[String]) -> Result<(), String> {
         let tags = serde_json::to_string(tags)
             .map_err(|err| format!("无法序列化会话标签：{err}"))?;
         let conn = self.lock();
         let changed = conn
             .execute(
-                "UPDATE sessions SET tags = ?1, favorite = ?2 WHERE id = ?3",
-                params![tags, if favorite { 1i64 } else { 0i64 }, id],
+                "UPDATE sessions SET tags = ?1 WHERE id = ?2",
+                params![tags, id],
             )
             .map_err(db_err)?;
         if changed == 0 {
@@ -1344,7 +1324,7 @@ impl SessionStore {
         let conn = self.lock();
         let Ok(mut stmt) = conn.prepare(
             "SELECT id, title, workspace, created_at, updated_at, message_count, parent_id,
-                    tags, favorite
+                    tags
              FROM sessions
              ORDER BY updated_at DESC, id DESC",
         ) else {
@@ -1361,7 +1341,6 @@ impl SessionStore {
                 message_count: row.get::<_, i64>(5)?.max(0) as usize,
                 parent_id: row.get(6)?,
                 tags: serde_json::from_str(&tags_json).unwrap_or_default(),
-                favorite: row.get::<_, i64>(8)? != 0,
             })
         }) else {
             return Vec::new();

@@ -385,17 +385,11 @@ impl DaemonClient {
         })
     }
 
-    /// Persists a session's label ids and favorite flag (sidebar marking).
-    pub fn set_session_tags(
-        &self,
-        session_id: &str,
-        tags: Vec<String>,
-        favorite: bool,
-    ) -> Result<(), String> {
+    /// Persists a session's solid-color tag ids (sidebar marking).
+    pub fn set_session_tags(&self, session_id: &str, tags: Vec<String>) -> Result<(), String> {
         self.expect_ok(Request::SetSessionTags {
             session_id: session_id.to_string(),
             tags,
-            favorite,
         })
     }
 

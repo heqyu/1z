@@ -4240,7 +4240,7 @@ fn top_bar_shows_fork_lineage_and_sidebar_renames_sessions() {
         "sidebar must stay flat: {labels:?}"
     );
 
-    // Right-click the session row: favorite it and toggle a tag (solid dot) in the context menu.
+    // Right-click the session row: no favorite entry; tags use solid color dots.
     let row = harness
         .all(Role::Label)
         .into_iter()
@@ -4250,62 +4250,46 @@ fn top_bar_shows_fork_lineage_and_sidebar_renames_sessions() {
         .expect("sidebar session row");
     harness.secondary_click_at(row.center());
     harness.frame();
-    harness.click(Role::MenuItem, "收藏会话");
-    harness.frame();
-    assert!(harness.app.store.load(&source_id).unwrap().favorite);
-    assert_eq!(harness.app.apply_session_filter(harness.app.summaries.clone()).len(), 3);
-
-    // Clicking the "仅收藏" filter chip restricts the list to the starred session.
-    harness.click(Role::Label, "仅收藏");
-    harness.frame();
-    assert!(harness.app.session_filter == onez_desktop::app::SessionFilter::Favorites);
-    let visible_titles: Vec<String> = harness
-        .all(Role::Label)
-        .into_iter()
-        .filter(|element| element.rect().x < 270.0)
-        .filter_map(|element| element.name().map(str::to_string))
-        .filter(|name| name == "Existing task" || name.starts_with("Branch"))
-        .collect();
-    assert_eq!(visible_titles, vec!["Existing task".to_string()]);
-    // Clicking the active chip again returns to all conversations.
-    harness.click(Role::Label, "仅收藏");
-    harness.frame();
-    assert!(harness.app.session_filter == onez_desktop::app::SessionFilter::All);
-
-    // Open the tag submenu and toggle one tag on the row.
-    let row = harness
-        .all(Role::Label)
-        .into_iter()
-        .find(|element| {
-            element.name() == Some("Existing task") && element.rect().x < 270.0
-        })
-        .expect("sidebar session row");
-    harness.secondary_click_at(row.center());
-    harness.frame();
-    // Clicking the "标签" submenu row opens it; choose a tag inside.
+    assert!(
+        harness.find(Role::MenuItem, "收藏会话").is_none(),
+        "favorites should not be offered"
+    );
+    // Open the tag submenu and toggle one preset color tag on the row.
     let tag_item = harness.find(Role::MenuItem, "标签").expect("tag submenu");
     harness.click_at(tag_item.center());
     harness.frame();
     harness.frame();
-    let important = harness
-        .find(Role::MenuItemCheckBox, "重要")
+    let red = harness
+        .find(Role::MenuItemCheckBox, "红色")
         .expect("tag submenu item");
-    harness.click_at(important.center());
+    harness.click_at(red.center());
     harness.frame();
     harness.frame();
     assert_eq!(
         harness.app.store.load(&source_id).unwrap().tags,
-        vec!["important".to_string()]
+        vec!["red".to_string()]
     );
-    // The tag filter chip only lists the tagged session.
-    harness.click(Role::Label, "重要");
+
+    // The sidebar tabs are 空间 / 时间 / 标签, with no separate filter chips.
+    harness.click(Role::RadioButton, "标签");
     harness.frame();
-    assert_eq!(
-        harness.app.session_filter,
-        onez_desktop::app::SessionFilter::Tag("important".into())
+    assert_eq!(harness.app.sidebar_mode, SidebarMode::ByTag);
+    let labels: Vec<String> = harness
+        .all(Role::Label)
+        .into_iter()
+        .filter_map(|element| element.name().map(str::to_string))
+        .collect();
+    assert!(
+        labels.iter().any(|label| label == "红色"),
+        "tag section header missing: {labels:?}"
     );
-    harness.click(Role::Label, "重要");
+    assert!(
+        labels.iter().all(|label| label != "仅收藏" && label != "全部"),
+        "filter chips should be gone: {labels:?}"
+    );
+    harness.click(Role::RadioButton, "空间");
     harness.frame();
+    assert_eq!(harness.app.sidebar_mode, SidebarMode::ByWorkspace);
 
     // Right-click rename from the sidebar context menu.
     let row = harness
@@ -4473,7 +4457,7 @@ fn sidebar_switches_between_workspace_and_time_grouping() {
     let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths));
     harness.frame();
     assert_eq!(harness.app.sidebar_mode, SidebarMode::ByWorkspace);
-    harness.click(Role::RadioButton, "按时间");
+    harness.click(Role::RadioButton, "时间");
     harness.frame();
     assert_eq!(harness.app.sidebar_mode, SidebarMode::ByTime);
     let labels: Vec<String> = harness
@@ -4489,7 +4473,7 @@ fn sidebar_switches_between_workspace_and_time_grouping() {
         labels.iter().any(|label| label == "project"),
         "time rows should show the workspace name: {labels:?}"
     );
-    harness.click(Role::RadioButton, "按空间");
+    harness.click(Role::RadioButton, "空间");
     harness.frame();
     assert_eq!(harness.app.sidebar_mode, SidebarMode::ByWorkspace);
     let _ = fs::remove_dir_all(root);
@@ -4520,8 +4504,8 @@ fn sidebar_sticky_header_pins_and_toggles_the_scrolled_group() {
         .into_iter()
         .find(|element| {
             element.name() == Some("project")
-                && element.rect().y > 260.0
-                && element.rect().y < 330.0
+                && element.rect().y > 150.0
+                && element.rect().y < 260.0
         })
         .expect("workspace header should stay pinned at the top of the list");
     harness.click_at(pinned.center());

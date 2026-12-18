@@ -1243,21 +1243,16 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
             });
             Ok(Response::Ok)
         }
-        Request::SetSessionTags {
-            session_id,
-            tags,
-            favorite,
-        } => {
+        Request::SetSessionTags { session_id, tags } => {
             {
                 let store = lock_store(state)?;
-                store.set_session_marks(&session_id, &tags, favorite)?;
+                store.set_session_tags(&session_id, &tags)?;
             }
             let sid = session_id;
             state.hub.mutate(|hub_state| {
                 if let Some(active) = hub_state.active_sessions.get(&sid) {
                     if let Ok(mut session) = active.lock() {
                         session.tags = tags.clone();
-                        session.favorite = favorite;
                     }
                 }
             });
