@@ -304,6 +304,16 @@ pub struct ImageAttachment {
     pub key: String,
 }
 
+/// Composer contents kept per conversation, so switching conversations never drops an unsent
+/// draft. The unsent new conversation uses the key `"new"`.
+#[derive(Clone, Default)]
+pub struct ComposerDraft {
+    pub input: String,
+    pub images: Vec<ImageAttachment>,
+    /// Message being edited in this conversation, if any.
+    pub edit_message_index: Option<usize>,
+}
+
 /// Maximum number of images attached to a single prompt.
 pub const MAX_PENDING_IMAGES: usize = 8;
 
@@ -497,6 +507,11 @@ pub struct OnezApp {
     pub pending_scroll_user: Option<usize>,
     /// User message index currently loaded into the composer for editing (send creates a branch).
     pub edit_message_index: Option<usize>,
+    /// Per-conversation composer drafts: `"new"` for the unsent new conversation, or a session
+    /// id. Switching conversations stores the current composer here and restores the target's.
+    pub(crate) drafts: HashMap<String, ComposerDraft>,
+    /// Conversation key whose composer is currently shown in `input` / `pending_images`.
+    pub(crate) draft_key: String,
     /// Search filter of the composer's history-of-prompts popover.
     pub history_query: String,
     pub runs: HashMap<String, RunUi>,
@@ -790,6 +805,10 @@ impl OnezApp {
         expanded_ws.insert(workspace.to_string_lossy().to_string());
 
         let inspector_width = config.inspector_width.map(|width| width as f32);
+        let draft_key = session
+            .as_ref()
+            .map(|session| session.id.clone())
+            .unwrap_or_else(|| Self::NEW_CONVERSATION_KEY.to_string());
 
         let mut app = OnezApp {
             paths,
@@ -839,6 +858,8 @@ impl OnezApp {
             expanded_items: HashSet::new(),
             pending_scroll_user: None,
             edit_message_index: None,
+            drafts: HashMap::new(),
+            draft_key,
             history_query: String::new(),
             runs: HashMap::new(),
             run_errors: HashMap::new(),
@@ -1044,7 +1065,7 @@ impl OnezApp {
                 .is_some_and(|s| s.workspace != self.workspace.to_string_lossy())
             {
                 self.session = None;
-                self.edit_message_index = None;
+                self.switch_conversation_draft(Self::NEW_CONVERSATION_KEY);
                 self.config.last_session = None;
                 self.save_config();
             }
@@ -1288,17 +1309,55 @@ impl OnezApp {
         None
     }
 
+    /// Key of the unsent new conversation in the draft map.
+    pub const NEW_CONVERSATION_KEY: &'static str = "new";
+
+    /// Stores the current composer contents under the active conversation key and restores the
+    /// draft of `key` (used whenever the active conversation changes).
+    pub(crate) fn switch_conversation_draft(&mut self, key: &str) {
+        if self.draft_key == key {
+            return;
+        }
+        let previous = self.draft_key.clone();
+        self.store_draft_under(&previous);
+        self.restore_draft(key);
+    }
+
+    /// Saves `input`, attached images and edit state under `key`; empty drafts are dropped.
+    pub(crate) fn store_draft_under(&mut self, key: &str) {
+        let draft = ComposerDraft {
+            input: std::mem::take(&mut self.input),
+            images: std::mem::take(&mut self.pending_images),
+            edit_message_index: self.edit_message_index.take(),
+        };
+        if draft.input.is_empty() && draft.images.is_empty() && draft.edit_message_index.is_none() {
+            self.drafts.remove(key);
+        } else {
+            self.drafts.insert(key.to_string(), draft);
+        }
+    }
+
+    /// Restores the draft stored for `key` (or an empty composer) without saving the current one.
+    pub(crate) fn restore_draft(&mut self, key: &str) {
+        self.draft_key = key.to_string();
+        let draft = self.drafts.remove(key).unwrap_or_default();
+        self.input = draft.input;
+        self.pending_images = draft.images;
+        self.edit_message_index = draft.edit_message_index;
+        // Move the caret to the end of the restored text on the next composer frame.
+        self.pending_input = (!self.input.is_empty()).then(|| self.input.clone());
+        self.slash_index = 0;
+        self.slash_expanded = false;
+    }
+
     pub fn new_task(&mut self) {
+        self.switch_conversation_draft(Self::NEW_CONVERSATION_KEY);
         self.session = None;
         self.reset_inspector_state();
         self.image_cache.clear();
         self.image_info_cache.clear();
-        self.pending_images.clear();
         self.page = Page::Task;
-        self.input.clear();
-        self.slash_index = 0;
         self.pending_scroll_user = None;
-        self.edit_message_index = None;
         self.history_query.clear();
         self.config.last_session = None;
         self.save_config();
@@ -1367,6 +1426,7 @@ impl OnezApp {
             self.refresh_summaries();
             return;
         };
+        self.switch_conversation_draft(id);
         if !self.runs.contains_key(id) {
             session::repair_interrupted_session(&mut session);
         }
@@ -1399,12 +1459,8 @@ impl OnezApp {
         self.reset_inspector_state();
         self.image_cache.clear();
         self.image_info_cache.clear();
-        self.pending_images.clear();
         self.page = Page::Task;
-        self.input.clear();
-        self.slash_index = 0;
         self.pending_scroll_user = None;
-        self.edit_message_index = None;
         self.history_query.clear();
     }
 
@@ -1471,14 +1527,16 @@ impl OnezApp {
         }
         if self.session.as_ref().is_some_and(|s| s.id == id) {
             self.session = None;
-            self.edit_message_index = None;
-            self.pending_images.clear();
+            self.switch_conversation_draft(Self::NEW_CONVERSATION_KEY);
+            self.drafts.remove(id);
             self.image_cache.clear();
             self.image_info_cache.clear();
             if self.config.last_session.as_deref() == Some(id) {
                 self.config.last_session = None;
                 self.save_config();
             }
+        } else {
+            self.drafts.remove(id);
         }
         self.runs.remove(id);
         self.run_errors.remove(id);
@@ -2640,7 +2698,12 @@ impl OnezApp {
             // session stay local to it and later global changes do not affect it.
             session.model_config = self.config.model_config_snapshot();
             session.model = session.model_config.model.clone();
+            let id = session.id.clone();
             self.session = Some(session);
+            // The unsent new conversation became this session: its draft follows the id.
+            if self.draft_key == Self::NEW_CONVERSATION_KEY {
+                self.draft_key = id;
+            }
         }
         self.session.as_ref().map(|session| session.id.clone())
     }
@@ -3057,10 +3120,7 @@ impl OnezApp {
             None => Err("后台服务尚未就绪".into()),
         };
         match result {
-            Ok((forked, prompt)) => {
-                self.pending_images.clear();
-                self.activate_forked_session(forked, prompt)
-            }
+            Ok((forked, prompt)) => self.activate_forked_session(forked, prompt),
             Err(err) => self.pending_toast = Some(err),
         }
     }
@@ -3076,10 +3136,7 @@ impl OnezApp {
             None => Err("后台服务尚未就绪".into()),
         };
         match result {
-            Ok((forked, prompt)) => {
-                self.pending_images.clear();
-                self.activate_forked_session(forked, prompt)
-            }
+            Ok((forked, prompt)) => self.activate_forked_session(forked, prompt),
             Err(err) => self.pending_toast = Some(err),
         }
     }
@@ -3091,11 +3148,9 @@ impl OnezApp {
         self.config.last_session = Some(forked.id.clone());
         self.save_config();
         let title = forked.title.clone();
-        self.session = Some(forked);
+        self.session = Some(forked.clone());
+        self.switch_conversation_draft(&forked.id);
         self.page = Page::Task;
-        self.input.clear();
-        self.slash_index = 0;
-        self.edit_message_index = None;
         self.pending_scroll_user = None;
         if let Some(prompt) = prompt {
             self.start_agent_run(prompt);

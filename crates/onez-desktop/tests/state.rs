@@ -418,6 +418,47 @@ fn session_model_config_is_isolated_per_session_and_persisted() {
 }
 
 #[test]
+fn composer_drafts_are_kept_per_conversation() {
+    let fx = fixture("drafts");
+    let mut app = OnezApp::new(fx.paths.clone());
+    let a = fx.active_id.clone();
+    let mut session_b = Session::new(&fx.workspace);
+    session_b.title = "Second task".into();
+    app.store.save(&mut session_b).unwrap();
+    let b = session_b.id.clone();
+
+    app.open_session(&a);
+    app.input = "unsent in A".into();
+
+    // Switching to B starts with B's own (empty) composer.
+    app.open_session(&b);
+    assert!(app.input.is_empty());
+    app.input = "unsent in B".into();
+
+    // Switching back to A restores A's draft, and B keeps its own.
+    app.open_session(&a);
+    assert_eq!(app.input, "unsent in A");
+    app.open_session(&b);
+    assert_eq!(app.input, "unsent in B");
+
+    // The single unsent new conversation keeps its draft as well.
+    app.new_task();
+    assert!(app.input.is_empty());
+    app.input = "unsent new task".into();
+    app.open_session(&a);
+    assert_eq!(app.input, "unsent in A");
+    app.new_task();
+    assert_eq!(app.input, "unsent new task");
+
+    // Deleting the active session drops its draft and falls back to the new task draft.
+    app.open_session(&b);
+    app.input = "discard me".into();
+    app.delete_session(&b);
+    assert_eq!(app.input, "unsent new task");
+    let _ = fs::remove_dir_all(fx.root);
+}
+
+#[test]
 fn deleting_a_session_removes_it_from_disk_and_state() {
     let fx = fixture("delete");
     let mut app = OnezApp::new(fx.paths.clone());
