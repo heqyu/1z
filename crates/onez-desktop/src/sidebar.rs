@@ -318,7 +318,7 @@ impl OnezApp {
             self.begin_rename_session(&id);
         }
         if let Some(id) = delete_id {
-            self.pending_delete_session = Some(id);
+            self.delete_session(&id);
         }
     }
 
@@ -522,7 +522,7 @@ impl OnezApp {
             self.begin_rename_session(&id);
         }
         if let Some(id) = delete_id {
-            self.pending_delete_session = Some(id);
+            self.delete_session(&id);
         }
         Some(sticky)
     }

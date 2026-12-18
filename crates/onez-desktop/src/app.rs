@@ -550,7 +550,6 @@ pub struct OnezApp {
     pub provider_form: Option<ProviderFormEdit>,
     pub pending_delete_skill: Option<Skill>,
     pub pending_delete_provider: Option<String>,
-    pub pending_delete_session: Option<String>,
     /// Pending in-place regenerate/edit confirmation when later turns would be replaced.
     pub pending_rewind: Option<PendingRewind>,
     pub pending_rename_session: Option<String>,
@@ -885,7 +884,6 @@ impl OnezApp {
             provider_form: None,
             pending_delete_skill: None,
             pending_delete_provider: None,
-            pending_delete_session: None,
             pending_rewind: None,
             pending_rename_session: None,
             rename_session_input: String::new(),
@@ -3679,7 +3677,6 @@ impl App for OnezApp {
             || self.provider_form.is_some()
             || self.pending_delete_skill.is_some()
             || self.pending_delete_provider.is_some()
-            || self.pending_delete_session.is_some()
             || self.pending_rewind.is_some()
             || self.pending_rename_session.is_some()
             || self.pending_restart_daemon

@@ -1981,44 +1981,6 @@ impl OnezApp {
                 }
             }
         }
-        if let Some(id) = self.pending_delete_session.clone() {
-            let key = ("delete_session", id.clone());
-            if ui.dialog_dismissed(&key) {
-                self.pending_delete_session = None;
-            } else {
-                if !ui.is_dialog_open(&key) {
-                    ui.open_dialog(&key);
-                }
-                let title = self
-                    .summaries
-                    .iter()
-                    .find(|summary| summary.id == id)
-                    .map(|summary| util::truncate_chars(&summary.title, 24))
-                    .unwrap_or_else(|| "该会话".to_string());
-                let branch_count = self
-                    .summaries
-                    .iter()
-                    .filter(|summary| summary.parent_id.as_deref() == Some(id.as_str()))
-                    .count();
-                let description = if branch_count > 0 {
-                    format!(
-                        "会话记录会被永久删除；其 {branch_count} 个分叉分支会保留，不影响工作区中的文件。"
-                    )
-                } else {
-                    "会话记录会被永久删除，不影响工作区中的文件。".to_string()
-                };
-                let confirmed = ui
-                    .alert_dialog(&key, format!("删除会话「{title}」？"))
-                    .description(description)
-                    .confirm("删除")
-                    .danger()
-                    .confirmed();
-                if confirmed {
-                    self.pending_delete_session = None;
-                    self.delete_session(&id);
-                }
-            }
-        }
     }
 }
 

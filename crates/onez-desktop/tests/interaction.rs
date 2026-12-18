@@ -4226,6 +4226,31 @@ fn top_bar_shows_fork_lineage_and_sidebar_renames_sessions() {
         "clicking From with a deleted source must not navigate"
     );
     assert!(harness.app.store.load(&branch_a.id).is_some());
+
+    // Right-click deleting a session from the sidebar removes it immediately, with no
+    // confirmation dialog.
+    let row = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| {
+            element.name() == Some("Renamed task") && element.rect().x < 270.0
+        });
+    assert!(row.is_none(), "source row should already be gone");
+    let branch_row = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| element.name() == Some(&branch_a.title) && element.rect().x < 270.0)
+        .expect("branch row");
+    harness.secondary_click_at(branch_row.center());
+    harness.frame();
+    harness.click(Role::MenuItem, "删除会话");
+    harness.frame();
+    assert!(harness.app.store.load(&branch_a.id).is_none());
+    assert!(harness.app.session.is_none());
+    assert!(
+        harness.find(Role::Button, "删除").is_none(),
+        "no confirmation dialog"
+    );
     let _ = fs::remove_dir_all(root);
 }
 
