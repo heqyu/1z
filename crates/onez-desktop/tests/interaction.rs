@@ -3323,6 +3323,24 @@ fn settings_shortcuts_open_settings_and_start_middle_task() {
         saved.context_window_by_model.get("tokenlink/flash"),
         Some(&(300 * 1024))
     );
+
+    // Alt+1 / Alt+2 / Alt+3 start a new conversation with the Easy / Middle / High preset.
+    harness.shortcut(Shortcut::new('1').alt());
+    harness.frame();
+    let saved = AppConfig::load_or_default(&harness.app.paths);
+    assert_eq!(
+        saved.thinking_by_model.get("tokenlink/flash").map(String::as_str),
+        Some("off"),
+        "Alt+1 should start the Easy preset"
+    );
+    harness.shortcut(Shortcut::new('3').alt());
+    harness.frame();
+    let saved = AppConfig::load_or_default(&harness.app.paths);
+    assert_eq!(
+        saved.thinking_by_model.get("tokenlink/flash").map(String::as_str),
+        Some("high"),
+        "Alt+3 should start the High preset"
+    );
     let _ = fs::remove_dir_all(root);
 }
 

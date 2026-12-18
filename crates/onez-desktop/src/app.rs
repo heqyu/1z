@@ -3695,6 +3695,13 @@ impl App for OnezApp {
             {
                 self.new_task_default();
             }
+            for level in PresetLevel::ALL {
+                if parse_shortcut_text(self.config.shortcuts.preset(level))
+                    .is_some_and(|shortcut| ui.shortcut_pressed(shortcut))
+                {
+                    self.start_with_preset(level);
+                }
+            }
             if self.active_running() && ui.key_pressed(Key::Escape) {
                 self.abort_active();
             }
