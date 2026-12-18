@@ -149,6 +149,15 @@ pub enum SidebarMode {
     ByTime,
 }
 
+/// Sidebar conversation filter: all sessions, only favorites, or only sessions with one tag.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SessionFilter {
+    #[default]
+    All,
+    Favorites,
+    Tag(String),
+}
+
 /// Filter of the trace timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TraceFilter {
@@ -446,6 +455,8 @@ pub struct OnezApp {
     pub right_tab: RightTab,
     pub changes_mode: ChangesMode,
     pub sidebar_mode: SidebarMode,
+    /// Filter applied to the sidebar conversation list (all / favorites / one tag).
+    pub session_filter: SessionFilter,
     pub trace_filter: TraceFilter,
     pub trace_query: String,
     pub trace_expanded: HashSet<String>,
@@ -821,6 +832,7 @@ impl OnezApp {
             right_tab: RightTab::Overview,
             changes_mode: ChangesMode::ByTurn,
             sidebar_mode: SidebarMode::ByWorkspace,
+            session_filter: SessionFilter::All,
             trace_filter: TraceFilter::All,
             trace_query: String::new(),
             trace_expanded: HashSet::new(),

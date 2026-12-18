@@ -158,6 +158,12 @@ pub enum Request {
         message_index: usize,
         kind: ForkKind,
     },
+    /// Sets or clears the label ids and favorite flag of a session.
+    SetSessionTags {
+        session_id: String,
+        tags: Vec<String>,
+        favorite: bool,
+    },
     ListSessions,
     LoadSession {
         session_id: String,

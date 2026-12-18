@@ -4,11 +4,89 @@ use std::path::PathBuf;
 
 use cpui::{Color, CursorIcon, IconName, Place, Rect, Response, Style, Ui};
 use onez_core::config::PresetLevel;
+use onez_core::session::{SessionSummary, SessionTag};
 use onez_core::util;
 
-use crate::app::{Page, ResolvedPreset, OnezApp, SessionStatus, SidebarMode};
+use crate::app::{Page, ResolvedPreset, OnezApp, SessionFilter, SessionStatus, SidebarMode};
 use crate::theme;
 use crate::widgets;
+
+/// What a session row's context menu chose; applied after the list pass so editing state is not
+/// mutated while the rows are being drawn.
+enum SessionRowAction {
+    ToggleFavorite,
+    ToggleTag(String),
+    Rename,
+    Delete,
+}
+
+/// One filter chip in the sidebar's session filter bar.
+fn filter_chip_option(
+    ui: &mut Ui,
+    t: &cpui::Theme,
+    label: &str,
+    count: usize,
+    selected: bool,
+    dot: Option<cpui::Color>,
+) -> bool {
+    let (_, resp) = ui
+        .container(
+            Style::row()
+                .h(22)
+                .px(7)
+                .gap(4)
+                .items_center()
+                .rounded(6)
+                .bg(if selected {
+                    t.foreground
+                } else {
+                    theme::transparent()
+                }),
+        )
+        .hover(|s| if selected { s } else { s.bg(t.muted) })
+        .children_with_response(|ui| {
+            if let Some(color) = dot {
+                ui.container(Style::default().w(6).h(6).rounded(3).bg(color))
+                    .children(|_| {});
+            }
+            ui.text(label)
+                .text_size(11.5)
+                .font_medium()
+                .text_color(if selected { t.background } else { t.secondary_foreground });
+            if count > 0 {
+                ui.text(format_args!("{count}"))
+                    .text_size(10.0)
+                    .text_color(if selected {
+                        t.background.mix(t.foreground, 0.3)
+                    } else {
+                        t.muted_foreground
+                    });
+            }
+        });
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    resp.clicked()
+}
+
+/// Solid dots at the start of a conversation row: a star for favorites plus one dot per tag.
+fn session_tag_dots(ui: &mut Ui, tag_colors: &[cpui::Color], favorite: bool, favorite_color: cpui::Color) {
+    if favorite {
+        ui.icon(IconName::Star)
+            .size(11)
+            .text_color(favorite_color);
+    }
+    for color in tag_colors {
+        ui.container(
+            Style::default()
+                .w(7)
+                .h(7)
+                .rounded(4)
+                .bg(*color),
+        )
+        .children(|_| {});
+    }
+}
 
 /// A group header inside the conversation list, used to pin the active group at the top while
 /// scrolling.
@@ -146,6 +224,7 @@ impl OnezApp {
                         group.item(SidebarMode::ByTime, "按时间");
                     });
             });
+            self.session_filter_bar(ui);
 
             // Conversation list.
             let mut sticky_headers: Vec<SidebarHeader> = Vec::new();
@@ -214,14 +293,190 @@ impl OnezApp {
         }
     }
 
+    /// Sidebar filter applied to the conversation list: all conversations, only starred ones, or
+    /// only those carrying a selected tag id.
+    pub fn apply_session_filter(&self, summaries: Vec<SessionSummary>) -> Vec<SessionSummary> {
+        match &self.session_filter {
+            SessionFilter::All => summaries,
+            SessionFilter::Favorites => {
+                summaries.into_iter().filter(|summary| summary.favorite).collect()
+            }
+            SessionFilter::Tag(tag) => summaries
+                .into_iter()
+                .filter(|summary| summary.tags.iter().any(|item| item == tag))
+                .collect(),
+        }
+    }
+
+    /// Number of sessions matching a tag (or favorites) so the filter chips can show counts.
+    pub fn session_filter_count(&self, filter: &SessionFilter) -> usize {
+        match filter {
+            SessionFilter::All => self.summaries.len(),
+            SessionFilter::Favorites => self.summaries.iter().filter(|s| s.favorite).count(),
+            SessionFilter::Tag(tag) => self
+                .summaries
+                .iter()
+                .filter(|s| s.tags.iter().any(|item| item == tag))
+                .count(),
+        }
+    }
+
+    /// Persists a session's tags/favorite via the daemon (and the local summary cache).
+    pub(crate) fn persist_session_marks(&mut self, id: &str, tags: Vec<String>, favorite: bool) {
+        let result = match &self.service {
+            Some(service) => service.set_session_tags(id, tags.clone(), favorite),
+            None => self.store.set_session_marks(id, &tags, favorite),
+        };
+        if let Err(err) = result {
+            self.pending_toast = Some(format!("无法保存会话标记：{err}"));
+            return;
+        }
+        if let Some(summary) = self.summaries.iter_mut().find(|summary| summary.id == id) {
+            summary.tags = tags.clone();
+            summary.favorite = favorite;
+        }
+        if let Some(session) = self.session.as_mut() {
+            if session.id == id {
+                session.tags = tags;
+                session.favorite = favorite;
+            }
+        }
+    }
+
+    /// Toggles the favorite flag of the session at `id`.
+    pub fn toggle_session_favorite(&mut self, id: &str) {
+        let Some(summary) = self.summaries.iter().find(|summary| summary.id == id).cloned() else {
+            return;
+        };
+        let favorite = !summary.favorite;
+        self.persist_session_marks(id, summary.tags, favorite);
+        self.pending_toast = Some(if favorite {
+            "已收藏会话".into()
+        } else {
+            "已取消收藏".into()
+        });
+    }
+
+    /// Adds or removes one tag on the session at `id`.
+    pub fn toggle_session_tag(&mut self, id: &str, tag_id: &str) {
+        let Some(summary) = self.summaries.iter().find(|summary| summary.id == id).cloned() else {
+            return;
+        };
+        let mut tags = summary.tags;
+        if let Some(index) = tags.iter().position(|item| item == tag_id) {
+            tags.remove(index);
+        } else {
+            tags.push(tag_id.to_string());
+        }
+        self.persist_session_marks(id, tags, summary.favorite);
+    }
+
+    /// Tag definition by id (falls back to a neutral gray dot when the tag was deleted).
+    pub fn session_tag(&self, id: &str) -> Option<&SessionTag> {
+        self.config.session_tags.iter().find(|tag| tag.id == id)
+    }
+
+    /// Color of one tag id as a solid dot color.
+    pub fn session_tag_color(&self, id: &str) -> cpui::Color {
+        cpui::Color::hex(self.session_tag(id).map(|tag| tag.color).unwrap_or(0x8b8780))
+    }
+
+    /// Name of one tag id, falling back to the raw id when its definition was removed.
+    pub fn session_tag_name(&self, id: &str) -> String {
+        self.session_tag(id)
+            .map(|tag| tag.name.clone())
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    /// Filter chips above the conversation list: all / favorites / each user tag (solid dot).
+    fn session_filter_bar(&mut self, ui: &mut Ui) {
+        let t = ui.theme();
+        let tags = self.config.session_tags.clone();
+        let all_count = self.summaries.len();
+        let favorite_count = self.session_filter_count(&SessionFilter::Favorites);
+        let mut next: Option<SessionFilter> = None;
+        ui.flow()
+            .w_fill()
+            .px(10)
+            .pb(8)
+            .gap(4)
+            .children(|ui| {
+                if filter_chip_option(ui, &t, "全部", all_count, self.session_filter == SessionFilter::All, None) {
+                    next = Some(SessionFilter::All);
+                }
+                if filter_chip_option(
+                    ui,
+                    &t,
+                    "仅收藏",
+                    favorite_count,
+                    self.session_filter == SessionFilter::Favorites,
+                    Some(t.warning),
+                ) {
+                    next = Some(SessionFilter::Favorites);
+                }
+                for tag in &tags {
+                    let count = self.session_filter_count(&SessionFilter::Tag(tag.id.clone()));
+                    let selected = matches!(
+                        &self.session_filter,
+                        SessionFilter::Tag(id) if id == &tag.id
+                    );
+                    if filter_chip_option(ui, &t, &tag.name, count, selected, Some(cpui::Color::hex(tag.color))) {
+                        next = Some(SessionFilter::Tag(tag.id.clone()));
+                    }
+                }
+            });
+        if let Some(filter) = next {
+            self.session_filter = if self.session_filter == filter {
+                SessionFilter::All
+            } else {
+                filter
+            };
+        }
+    }
+
+    fn session_row_menu(&mut self, ui: &mut Ui, row: &cpui::Response, summary: &onez_core::session::SessionSummary) -> Option<SessionRowAction> {
+        let mut action = None;
+        let tags = self.config.session_tags.clone();
+        let favorite = summary.favorite;
+        let selected_tags = summary.tags.clone();
+        ui.context_menu(row).children(|ui| {
+            if ui
+                .menu_item(if favorite { "取消收藏" } else { "收藏会话" })
+                .icon(IconName::Star)
+                .clicked()
+            {
+                action = Some(SessionRowAction::ToggleFavorite);
+            }
+            ui.submenu("标签").icon(IconName::Tag).children(|ui| {
+                for tag in &tags {
+                    let checked = selected_tags.iter().any(|id| id == &tag.id);
+                    if ui
+                        .menu_item(&tag.name)
+                        .checked(checked)
+                        .clicked()
+                    {
+                        action = Some(SessionRowAction::ToggleTag(tag.id.clone()));
+                    }
+                }
+            });
+            ui.menu_separator();
+            if ui.menu_item("重命名").icon(IconName::Edit).clicked() {
+                action = Some(SessionRowAction::Rename);
+            }
+            if ui.menu_item("删除会话").icon(IconName::Trash).danger().clicked() {
+                action = Some(SessionRowAction::Delete);
+            }
+        });
+        action
+    }
+
     fn time_group(&mut self, ui: &mut Ui, headers: &mut Vec<SidebarHeader>) {
-        let mut sessions = self.summaries.clone();
+        let mut sessions = self.apply_session_filter(self.summaries.clone());
         sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         let active_id = self.session.as_ref().map(|session| session.id.clone());
         let buckets = ["今天", "昨天", "近 7 天", "更早"];
         let mut open_id: Option<String> = None;
-        let mut delete_id: Option<String> = None;
-        let mut rename_id: Option<String> = None;
+        let mut pending_actions: Vec<(String, SessionRowAction)> = Vec::new();
 
         for bucket in buckets {
             let items: Vec<_> = sessions
@@ -259,10 +514,17 @@ impl OnezApp {
                     .map(|name| name.to_string_lossy().to_string())
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| summary.workspace.clone());
+                let tag_dots: Vec<cpui::Color> = summary
+                    .tags
+                    .iter()
+                    .map(|tag| self.session_tag_color(tag))
+                    .collect();
+                let favorite = summary.favorite;
                 let row = widgets::clickable_row_sized(ui, selected, 44.0, |ui| {
                     let t = ui.theme();
                     ui.column().w_fill().gap(2).children(|ui| {
                         ui.row().w_fill().items_center().gap(5).children(|ui| {
+                            session_tag_dots(ui, &tag_dots, favorite, t.warning);
                             ui.text(&summary.title)
                                 .text_size(13.0)
                                 .text_color(t.foreground)
@@ -281,44 +543,29 @@ impl OnezApp {
                         });
                     });
                 });
+                if let Some(action) = self.session_row_menu(ui, &row, summary) {
+                    pending_actions.push((summary.id.clone(), action));
+                }
                 if row.clicked() {
                     open_id = Some(summary.id.clone());
-                }
-                let mut ask_delete = false;
-                let mut ask_rename = false;
-                ui.context_menu(&row).children(|ui| {
-                    if ui
-                        .menu_item("重命名")
-                        .icon(IconName::Edit)
-                        .clicked()
-                    {
-                        ask_rename = true;
-                    }
-                    if ui
-                        .menu_item("删除会话")
-                        .icon(IconName::Trash)
-                        .danger()
-                        .clicked()
-                    {
-                        ask_delete = true;
-                    }
-                });
-                if ask_rename {
-                    rename_id = Some(summary.id.clone());
-                }
-                if ask_delete {
-                    delete_id = Some(summary.id.clone());
                 }
             }
         }
         if let Some(id) = open_id {
             self.open_session(&id);
         }
-        if let Some(id) = rename_id {
-            self.begin_rename_session(&id);
+        for (id, action) in pending_actions {
+            self.apply_session_row_action(&id, action);
         }
-        if let Some(id) = delete_id {
-            self.delete_session(&id);
+    }
+
+    /// Applies a session row context-menu action collected while the list was drawn.
+    fn apply_session_row_action(&mut self, id: &str, action: SessionRowAction) {
+        match action {
+            SessionRowAction::ToggleFavorite => self.toggle_session_favorite(id),
+            SessionRowAction::ToggleTag(tag) => self.toggle_session_tag(id, &tag),
+            SessionRowAction::Rename => self.begin_rename_session(id),
+            SessionRowAction::Delete => self.delete_session(id),
         }
     }
 
@@ -440,18 +687,15 @@ impl OnezApp {
         }
 
         let sessions: Vec<_> = self
-            .summaries
-            .iter()
-            .filter(|summary| summary.workspace.eq_ignore_ascii_case(ws))
-            .cloned()
+            .apply_session_filter(self.summaries.iter().filter(|summary| summary.workspace.eq_ignore_ascii_case(ws)).cloned().collect())
+            .into_iter()
             .collect();
         let total = sessions.len();
         let show_all = self.show_all_ws.contains(ws);
         let visible = if show_all { total } else { total.min(6) };
         let active_id = self.session.as_ref().map(|session| session.id.clone());
         let mut open_id: Option<String> = None;
-        let mut delete_id: Option<String> = None;
-        let mut rename_id: Option<String> = None;
+        let mut pending_actions: Vec<(String, SessionRowAction)> = Vec::new();
         let mut show_more = false;
 
         ui.column().w_fill().gap(1).pl(12).pt(1).children(|ui| {
@@ -465,7 +709,14 @@ impl OnezApp {
             for summary in sessions.iter().take(visible) {
                 let selected = active_id.as_deref() == Some(summary.id.as_str());
                 let status = self.session_status(&summary.id);
+                let tag_dots: Vec<cpui::Color> = summary
+                    .tags
+                    .iter()
+                    .map(|tag| self.session_tag_color(tag))
+                    .collect();
+                let favorite = summary.favorite;
                 let row = widgets::clickable_row(ui, selected, |ui| {
+                    session_tag_dots(ui, &tag_dots, favorite, t.warning);
                     ui.text(&summary.title)
                         .text_size(13.0)
                         .text_color(t.foreground)
@@ -473,33 +724,11 @@ impl OnezApp {
                     ui.spacer();
                     session_status_or_time(ui, status, summary.updated_at);
                 });
+                if let Some(action) = self.session_row_menu(ui, &row, summary) {
+                    pending_actions.push((summary.id.clone(), action));
+                }
                 if row.clicked() {
                     open_id = Some(summary.id.clone());
-                }
-                let mut ask_delete = false;
-                let mut ask_rename = false;
-                ui.context_menu(&row).children(|ui| {
-                    if ui
-                        .menu_item("重命名")
-                        .icon(IconName::Edit)
-                        .clicked()
-                    {
-                        ask_rename = true;
-                    }
-                    if ui
-                        .menu_item("删除会话")
-                        .icon(IconName::Trash)
-                        .danger()
-                        .clicked()
-                    {
-                        ask_delete = true;
-                    }
-                });
-                if ask_rename {
-                    rename_id = Some(summary.id.clone());
-                }
-                if ask_delete {
-                    delete_id = Some(summary.id.clone());
                 }
             }
             if total > visible
@@ -518,11 +747,8 @@ impl OnezApp {
         if let Some(id) = open_id {
             self.open_session(&id);
         }
-        if let Some(id) = rename_id {
-            self.begin_rename_session(&id);
-        }
-        if let Some(id) = delete_id {
-            self.delete_session(&id);
+        for (id, action) in pending_actions {
+            self.apply_session_row_action(&id, action);
         }
         Some(sticky)
     }

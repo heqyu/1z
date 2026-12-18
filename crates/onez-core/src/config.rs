@@ -11,6 +11,7 @@ use rpi_runtime::{ModelRequest, ProviderRegistry, RuntimeConfig, RuntimeSettings
 use serde::{Deserialize, Serialize};
 
 use crate::paths::AppPaths;
+use crate::session::{default_session_tags, SessionTag};
 use crate::util::{new_id, os_user_name};
 
 /// Appearance preference stored in the config.
@@ -79,6 +80,9 @@ pub struct AppConfig {
     /// User-level task presets for Easy / Middle / High.
     #[serde(default, skip_serializing_if = "TaskPresets::is_empty")]
     pub presets: TaskPresets,
+    /// Session tags: short names with solid dot colors used to mark sessions in the sidebar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_tags: Vec<SessionTag>,
 }
 
 /// User-configurable global shortcuts, stored as readable combinations such as `Ctrl+,`.
@@ -153,6 +157,7 @@ impl Default for AppConfig {
             show_process: false,
             shortcuts: ShortcutConfig::default(),
             presets: TaskPresets::default(),
+            session_tags: default_session_tags(),
         }
     }
 }
@@ -327,6 +332,15 @@ impl AppConfig {
         // Drop empty workspace entries and duplicates while keeping order.
         let mut seen = std::collections::HashSet::new();
         self.workspaces.retain(|ws| !ws.trim().is_empty() && seen.insert(ws.to_lowercase()));
+        // Older configs predate session tags: seed the default set once.
+        if self.session_tags.is_empty() {
+            self.session_tags = default_session_tags();
+        }
+        for tag in &mut self.session_tags {
+            tag.name = tag.name.trim().to_string();
+            tag.color &= 0x00ff_ffff;
+        }
+        self.session_tags.retain(|tag| !tag.id.is_empty() && !tag.name.is_empty());
     }
 
     pub fn save(&self, paths: &AppPaths) -> std::io::Result<()> {
