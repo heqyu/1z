@@ -1621,7 +1621,7 @@ impl OnezApp {
             });
             if let Some(goal) = &goal {
                 ui.text(goal).text_size(13.0).line_height(20.0).w_fill().selectable();
-                hint(ui, "可在输入框使用 /goal <目标> 修改，/goal clear 清除。");
+                hint(ui, "本轮回复完成后自动清除；可在输入框使用 /goal <目标> 修改，/goal clear 清除。");
             } else {
                 hint(
                     ui,

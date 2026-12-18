@@ -2285,11 +2285,21 @@ impl OnezApp {
                 self.runs.remove(&session_id);
                 self.maybe_auto_compact();
             }
+            UiEvent::SessionGoalCleared { session_id, goal } => {
+                if let Some(session) = self.session.as_mut() {
+                    if session.id == session_id && session.goal.as_deref() == Some(goal.as_str())
+                    {
+                        session.goal = None;
+                        self.pending_toast =
+                            Some(format!("会话目标已完成，已自动清除：{goal}"));
+                        self.refresh_summaries();
+                    }
+                }
+            }
             UiEvent::RunFailed { session_id, error } => {
                 self.runs.remove(&session_id);
                 self.run_errors.insert(session_id, error);
-            }
-            UiEvent::QueueChanged {
+            }            UiEvent::QueueChanged {
                 session_id,
                 queue,
                 editing,
@@ -3284,7 +3294,7 @@ impl OnezApp {
             return;
         }
         if self.set_session_goal(Some(args.to_string())) {
-            self.pending_toast = Some("已设置会话目标，将从下一轮起注入提示词".into());
+            self.pending_toast = Some("已设置会话目标，将在下一轮生效并在回复完成后自动清除".into());
         }
     }
 

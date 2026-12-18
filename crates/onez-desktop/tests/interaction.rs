@@ -282,6 +282,57 @@ fn goal_command_sets_shows_and_clears_session_goal() {
 }
 
 #[test]
+fn goal_is_cleared_after_a_successful_run() {
+    let (root, paths) = setup("goal-auto-clear", false);
+    let script = FauxScript::new().with_text("GOAL DONE");
+    let app = app_with_faux(paths.clone(), script);
+    let mut harness = Harness::with(Setup::new().size(1280, 820), app);
+    harness.frame();
+    harness.click(Role::MultilineTextInput, "输入消息");
+    harness.type_text("/goal 重构错误处理");
+    harness.key(Key::Enter);
+    let session_id = harness
+        .app
+        .session
+        .as_ref()
+        .expect("goal creates a session")
+        .id
+        .clone();
+    assert!(harness
+        .app
+        .session
+        .as_ref()
+        .is_some_and(|session| session.goal.is_some()));
+
+    harness.click(Role::MultilineTextInput, "输入消息");
+    harness.type_text("do the work");
+    harness.key(Key::Enter);
+    assert!(
+        pump(&mut harness, Duration::from_secs(8), |app| {
+            !app.is_running(&session_id)
+                && last_assistant_text(app).contains("GOAL DONE")
+                && app
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.goal.is_none())
+        }),
+        "the goal should be auto-cleared after the model finishes its reply"
+    );
+    let saved = harness.app.store.load(&session_id).expect("persisted session");
+    assert!(
+        saved.goal.is_none(),
+        "the cleared goal must also be persisted: {:?}",
+        saved.goal
+    );
+    harness.frame();
+    assert!(
+        harness.find(Role::Button, "清除会话目标").is_none(),
+        "goal banner should disappear after the run completes"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn compact_command_replaces_context_with_summary_and_continues() {
     let (root, paths) = setup("compact-command", false);
     let script = FauxScript::new()

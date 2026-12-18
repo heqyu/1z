@@ -24,7 +24,7 @@ pub const COMMAND_SPECS: [CommandSpec; 2] = [
     CommandSpec {
         command: BuiltinCommand::Goal,
         name: "goal",
-        description: "查看、设置或清除当前会话目标，使其注入后续每轮提示词",
+        description: "设置当前会话目标，注入下一轮提示词，回复完成后自动清除",
         usage: "/goal <目标> · /goal clear",
     },
     CommandSpec {

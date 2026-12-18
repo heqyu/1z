@@ -67,6 +67,8 @@ pub enum UiEvent {
         aborted: bool,
         error: Option<String>,
     },
+    /// A completed run consumed and cleared the session goal.
+    SessionGoalCleared { session_id: String, goal: String },
     /// The run could not start (for example the model has no credentials).
     RunFailed { session_id: String, error: String },
     /// Queued follow-up messages changed.
@@ -291,7 +293,7 @@ struct RunHandle {
     disabled_mcps: Mutex<Vec<String>>,
     /// Session-level skills disabled for this run; read fresh at each turn.
     disabled_skills: Mutex<Vec<String>>,
-    /// Persistent session goal; read fresh at each turn and updated by `/goal`.
+    /// Session goal; read fresh at each turn and cleared when a run completes successfully.
     goal: Mutex<Option<String>>,
 }
 
@@ -1225,6 +1227,9 @@ async fn run_loop(
     let mut last_aborted = false;
     let mut last_error: Option<String> = None;
     let mut stream_stall_retries: u32 = 0;
+    // Goal injected into the most recent turn; used to avoid clearing a goal that was set
+    // after that turn started.
+    let mut applied_goal: Option<String> = None;
 
     'turns: loop {
         // A replacement requested before this turn started simply becomes this turn's text.
@@ -1295,6 +1300,7 @@ async fn run_loop(
         let mcp_config = crate::mcp::load_codebuddy_config(&paths);
         let active_mcp_servers = mcp_config.active_servers(&disabled_mcps);
         let goal = handle.goal.lock().ok().and_then(|slot| slot.clone());
+        applied_goal = goal.clone();
         let disabled_skills = handle
             .disabled_skills
             .lock()
@@ -1692,6 +1698,28 @@ async fn run_loop(
         }
     }
 
+    // A goal steers one run; clear it after a successful run so later turns do not keep
+    // injecting a completed objective. Emit the clear before RunFinished so the daemon
+    // persists the cleared goal before the run is marked complete.
+    if !last_aborted && last_error.is_none() {
+        let cleared_goal = handle
+            .goal
+            .lock()
+            .ok()
+            .and_then(|mut slot| {
+                if *slot == applied_goal && slot.is_some() {
+                    slot.take()
+                } else {
+                    None
+                }
+            });
+        if let Some(goal) = cleared_goal {
+            notify(UiEvent::SessionGoalCleared {
+                session_id: session_id.clone(),
+                goal,
+            });
+        }
+    }
     notify(UiEvent::RunFinished {
         session_id,
         messages: history,
@@ -2787,10 +2815,42 @@ mod tests {
         assert!(events
             .iter()
             .any(|event| matches!(event, UiEvent::RunFinished { .. })));
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                UiEvent::SessionGoalCleared { session_id, goal }
+                    if session_id == "s-goal" && goal == "完成权限重构"
+            )),
+            "a completed run should clear the injected session goal"
+        );
         let prompts = seen.lock().unwrap();
         assert_eq!(prompts.len(), 1);
         assert!(prompts[0].contains("## Session goal"));
         assert!(prompts[0].contains("完成权限重构"));
+
+        // A follow-up run must not have the cleared goal injected again.
+        let seen_second = seen.clone();
+        let script2 = FauxScript::new();
+        script2.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
+            move |ctx| {
+                if let Ok(mut slot) = seen_second.lock() {
+                    slot.push(ctx.system_prompt.clone().unwrap_or_default());
+                }
+                rpi_ai::providers::faux::faux_assistant_message("NEXT", StopReason::Stop)
+            },
+        )]);
+        let (service2, rx2) = service_with(&paths, faux_binding(script2));
+        start(&service2, &workspace, "s-goal", "next turn", Vec::new());
+        let events = wait_finished(&rx2, Duration::from_secs(5), |_| {});
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, UiEvent::SessionGoalCleared { .. })),
+            "no goal is left to clear on the next run"
+        );
+        let prompts = seen.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(!prompts[1].contains("## Session goal"));
         let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
     }
 

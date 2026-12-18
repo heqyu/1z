@@ -443,6 +443,10 @@ pub enum UiEventWire {
         aborted: bool,
         error: Option<String>,
     },
+    SessionGoalCleared {
+        session_id: String,
+        goal: String,
+    },
     RunFailed {
         session_id: String,
         error: String,
@@ -520,6 +524,12 @@ impl UiEventWire {
                 aborted: *aborted,
                 error: error.clone(),
             }),
+            UiEvent::SessionGoalCleared { session_id, goal } => {
+                Some(UiEventWire::SessionGoalCleared {
+                    session_id: session_id.clone(),
+                    goal: goal.clone(),
+                })
+            }
             UiEvent::RunFailed { session_id, error } => Some(UiEventWire::RunFailed {
                 session_id: session_id.clone(),
                 error: error.clone(),
@@ -616,6 +626,9 @@ impl UiEventWire {
                 aborted,
                 error,
             },
+            UiEventWire::SessionGoalCleared { session_id, goal } => {
+                UiEvent::SessionGoalCleared { session_id, goal }
+            }
             UiEventWire::RunFailed { session_id, error } => UiEvent::RunFailed { session_id, error },
             UiEventWire::QueueChanged {
                 session_id,

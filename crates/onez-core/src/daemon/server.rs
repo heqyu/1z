@@ -709,6 +709,29 @@ fn coordinate(
                 state.active_sessions.remove(session_id);
             });
         }
+        UiEvent::SessionGoalCleared { session_id, goal } => {
+            let handle = active_session_handle(hub, store, session_id);
+            let cleared = {
+                let mut session = lock_session(&handle);
+                // Only clear the goal that the run actually consumed; a newer goal set
+                // right after the run finished must be preserved.
+                let matches = session.goal.as_deref() == Some(goal.as_str());
+                if matches {
+                    session.goal = None;
+                    let _ = store_guard(store).save_meta(&mut session);
+                }
+                matches
+            };
+            if cleared {
+                hub.mutate_and_send_all(
+                    vec![UiEventWire::SessionGoalCleared {
+                        session_id: session_id.clone(),
+                        goal: goal.clone(),
+                    }],
+                    |_| {},
+                );
+            }
+        }
         UiEvent::RunFailed { session_id, .. } => {
             let mut live = traces.remove(session_id);
             let handle = active_session_handle(hub, store, session_id);

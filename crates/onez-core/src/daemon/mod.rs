@@ -207,6 +207,96 @@ mod tests {
     }
 
     #[test]
+    fn completed_run_clears_persisted_goal_and_broadcasts_event() {
+        let root = std::env::temp_dir().join(format!(
+            "1z-daemon-goal-test-{}",
+            crate::util::new_id("t")
+        ));
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let paths = AppPaths::at(root.join("home"));
+        let script = FauxScript::new().with_text("DONE");
+        let provider = FauxProvider::new(script);
+        let model = provider.default_model().clone();
+        let binding = RunBinding {
+            provider,
+            model,
+            thinking_level: ThinkingLevel::Off,
+        };
+        let resolver: Resolver = Arc::new(move |_config: &AppConfig| Ok(binding.clone()));
+        let (endpoint, guard) = spawn_with_resolver(paths.clone(), resolver).unwrap();
+        let store = SessionStore::from_paths(&paths);
+
+        let client = DaemonClient::connect(endpoint.clone()).unwrap();
+        let session_id = "s-daemon-goal";
+        let updated = client
+            .set_session_goal(session_id, &workspace, Some("完成迁移".into()))
+            .unwrap();
+        assert_eq!(updated.goal.as_deref(), Some("完成迁移"));
+
+        let (tx, rx) = mpsc::channel();
+        client
+            .subscribe(move |push| {
+                let _ = tx.send(push);
+            })
+            .unwrap();
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+
+        client
+            .start_run(
+                session_id,
+                &workspace,
+                "run the goal".into(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+
+        let mut saw_cleared = false;
+        let mut saw_finished = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline && !(saw_cleared && saw_finished) {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(PushEvent::Event(UiEventWire::SessionGoalCleared {
+                    session_id: sid,
+                    goal,
+                })) if sid == session_id => {
+                    assert_eq!(goal, "完成迁移");
+                    saw_cleared = true;
+                }
+                Ok(PushEvent::Event(UiEventWire::RunFinished { session_id: sid, .. }))
+                    if sid == session_id =>
+                {
+                    saw_finished = true;
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(saw_cleared, "SessionGoalCleared should be broadcast");
+        assert!(saw_finished, "the run should finish");
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let persisted = store.load(session_id).expect("persisted session");
+            if persisted.goal.is_none() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "persisted goal should be cleared after a successful run: {:?}",
+                persisted.goal
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(client);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn startup_recovers_interrupted_sessions() {
         use rpi_ai::types::{
             Api, AssistantMessage, StopReason, ToolCall, ToolCallType, UserContent, UserMessage,

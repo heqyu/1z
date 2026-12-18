@@ -18,7 +18,7 @@ pub struct PromptParts<'a> {
     pub model: &'a str,
     /// Ids of the globally configured MCP servers active for this run.
     pub mcp_servers: &'a [String],
-    /// Persistent session goal set with `/goal`, if any.
+    /// Session goal set with `/goal`, injected into the next run and cleared on completion.
     pub goal: Option<&'a str>,
     /// Id of the session this prompt is built for; selects the per-session scratch directory.
     pub session_id: &'a str,
