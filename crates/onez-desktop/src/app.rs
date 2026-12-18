@@ -299,8 +299,9 @@ pub struct QueueEdit {
 #[derive(Clone)]
 pub struct ImageAttachment {
     pub content: ImageContent,
-    pub preview: Option<Bitmap>,
     pub label: String,
+    /// Cache key of the original content, also used by the image preview.
+    pub key: String,
 }
 
 /// Maximum number of images attached to a single prompt.
@@ -1158,11 +1159,10 @@ impl OnezApp {
             return Err(format!("一次最多添加 {MAX_PENDING_IMAGES} 张图片"));
         }
         let content = onez_core::image::image_content_from_bytes(bytes)?;
-        let preview = preview_bitmap(&content, onez_core::image::PREVIEW_MAX_SIDE);
         self.pending_images.push(ImageAttachment {
             content,
-            preview,
             label: label.to_string(),
+            key: util::new_id("pending"),
         });
         Ok(())
     }
@@ -1177,11 +1177,10 @@ impl OnezApp {
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| "图片".to_string());
-        let preview = preview_bitmap(&content, onez_core::image::PREVIEW_MAX_SIDE);
         self.pending_images.push(ImageAttachment {
             content,
-            preview,
             label,
+            key: util::new_id("pending"),
         });
         Ok(())
     }
@@ -3017,12 +3016,18 @@ impl OnezApp {
             .collect();
         self.pending_images = images
             .into_iter()
-            .map(|content| {
-                let preview = preview_bitmap(&content, onez_core::image::PREVIEW_MAX_SIDE);
+            .enumerate()
+            .map(|(image_index, content)| {
+                let ext = onez_core::image::extension_for_mime(&content.mime_type);
+                let label = if image_index == 0 {
+                    format!("image.{ext}")
+                } else {
+                    format!("image_{image_index}.{ext}")
+                };
                 ImageAttachment {
                     content,
-                    preview,
-                    label: "图片".to_string(),
+                    label,
+                    key: util::new_id("pending"),
                 }
             })
             .collect();

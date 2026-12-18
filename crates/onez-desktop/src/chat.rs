@@ -311,43 +311,21 @@ impl OnezApp {
                 });
             }
             if !self.pending_images.is_empty() {
+                // Pending images use the same link form as transcripts: hover for a preview and
+                // details, click to open the original in the right inspector.
+                let pending: Vec<(String, ImageContent, String)> = self
+                    .pending_images
+                    .iter()
+                    .map(|attachment| {
+                        (attachment.key.clone(), attachment.content.clone(), attachment.label.clone())
+                    })
+                    .collect();
                 ui.container(Style::row().w_fill().px(14).pt(10)).children(|ui| {
-                    ui.flow().w_fill().gap(8).children(|ui| {
-                        for (index, attachment) in self.pending_images.iter().enumerate() {
+                    ui.flow().w_fill().gap(8).items_center().children(|ui| {
+                        for (index, (key, content, label)) in pending.iter().enumerate() {
                             ui.key(format!("1z-pending-image:{index}"), |ui| {
-                                ui.container(
-                                    Style::row()
-                                        .items_center()
-                                        .gap(6)
-                                        .p(4)
-                                        .pr(6)
-                                        .rounded(10)
-                                        .bg(t.muted)
-                                        .border(1, t.border),
-                                )
-                                .children(|ui| {
-                                    if let Some(bitmap) = &attachment.preview {
-                                        let (w, h) = fit_image_size(bitmap.size(), 56.0, 56.0);
-                                        ui.image(bitmap).size(w, h).alt("待发送图片");
-                                    } else {
-                                        ui.container(
-                                            Style::row()
-                                                .size(48.0, 48.0)
-                                                .center()
-                                                .rounded(8)
-                                                .bg(t.surface),
-                                        )
-                                        .children(|ui| {
-                                            ui.icon(IconName::Image)
-                                                .size(18)
-                                                .text_color(t.muted_foreground);
-                                        });
-                                    }
-                                    ui.text(&attachment.label)
-                                        .text_size(11.5)
-                                        .muted()
-                                        .w(110.0)
-                                        .truncate();
+                                ui.row().gap(2).items_center().children(|ui| {
+                                    self.conversation_image_link(ui, key, content, label, "待发送");
                                     if widgets::icon_button(ui, IconName::Close, "移除图片") {
                                         remove_image = Some(index);
                                     }

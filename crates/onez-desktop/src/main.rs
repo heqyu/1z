@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use cpui::{Appearance, Options};
+use cpui::{Appearance, Bitmap, Options};
 use onez_core::config::AppearancePref;
 use onez_core::AppPaths;
 use onez_desktop::app::OnezApp;
@@ -22,7 +22,11 @@ fn main() -> Result<(), cpui::Error> {
         }
         _ => (1600.0, 820.0),
     };
+    // Embed the window/taskbar icon so the built binary needs no loose asset file.
+    let icon = Bitmap::from_png(include_bytes!("../assets/app_icon.png"))
+        .expect("the embedded app icon is a valid PNG");
     let options = Options::new("1z · Agent Studio")
+        .icon(icon)
         .size(width, height)
         .min_size(980, 640)
         .centered()

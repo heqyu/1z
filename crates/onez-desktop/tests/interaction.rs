@@ -443,7 +443,8 @@ fn image_attachment_is_picked_removed_sent_and_rendered() {
     );
     harness.frame();
 
-    // Attaching a file from disk shows a removable preview chip.
+    // Attaching a file from disk shows a removable image link in the composer, using the
+    // same hover/click behavior as transcript images.
     let png = onez_core::image::decode_base64(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
     )
@@ -453,8 +454,25 @@ fn image_attachment_is_picked_removed_sent_and_rendered() {
     harness.app.attach_image_file(&image_path).unwrap();
     harness.frame();
     assert_eq!(harness.app.pending_images.len(), 1);
-    assert!(harness.find(Role::Image, "待发送图片").is_some());
+    let pending_link = harness
+        .find(Role::Button, "shot.png")
+        .expect("the pending image is shown as a link");
     assert!(harness.find(Role::Button, "移除图片").is_some());
+
+    // Hovering shows the details card and clicking opens the original in the inspector.
+    harness.move_to(pending_link.center());
+    harness.advance(Duration::from_millis(700));
+    assert!(harness.find(Role::Image, "图片预览").is_some());
+    assert!(harness.find(Role::Label, "来源：待发送").is_some());
+    harness.click_at(pending_link.center());
+    harness.frame();
+    assert!(harness.app.inspector_open);
+    assert_eq!(harness.app.right_tab, RightTab::Image);
+    assert_eq!(harness.app.selected_image.as_ref().unwrap().label, "shot.png");
+    harness.app.selected_image = None;
+    harness.app.right_tab = RightTab::Overview;
+    harness.app.inspector_open = false;
+    harness.frame();
 
     // Removing clears the pending attachment.
     harness.click(Role::Button, "移除图片");
