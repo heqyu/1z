@@ -2823,10 +2823,18 @@ mod tests {
             )),
             "a completed run should clear the injected session goal"
         );
-        let prompts = seen.lock().unwrap();
-        assert_eq!(prompts.len(), 1);
-        assert!(prompts[0].contains("## Session goal"));
-        assert!(prompts[0].contains("完成权限重构"));
+        {
+            let prompts = seen.lock().unwrap();
+            assert_eq!(prompts.len(), 1);
+            assert!(prompts[0].contains("## Session goal"));
+            assert!(prompts[0].contains("完成权限重构"));
+        }
+        // In production the daemon coordinator persists the cleared goal when it receives
+        // `SessionGoalCleared`; this test drives `AgentService` directly, so mirror that write.
+        let mut persisted = store.load("s-goal").expect("persisted session");
+        assert_eq!(persisted.goal.as_deref(), Some("完成权限重构"));
+        persisted.goal = None;
+        store.save_meta(&mut persisted).unwrap();
 
         // A follow-up run must not have the cleared goal injected again.
         let seen_second = seen.clone();
