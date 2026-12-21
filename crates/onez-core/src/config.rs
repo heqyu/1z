@@ -10,6 +10,7 @@ use rpi_runtime::provider::ResolvedModel;
 use rpi_runtime::{ModelRequest, ProviderRegistry, RuntimeConfig, RuntimeSettings, ValueSource};
 use serde::{Deserialize, Serialize};
 
+use crate::mode::WorkMode;
 use crate::paths::AppPaths;
 use crate::util::{new_id, os_user_name};
 
@@ -79,6 +80,13 @@ pub struct AppConfig {
     /// User-level task presets for Easy / Middle / High.
     #[serde(default, skip_serializing_if = "TaskPresets::is_empty")]
     pub presets: TaskPresets,
+    /// The user's role and scope of responsibility, rendered into the collab prompt.
+    /// `<workspace>/.1z/role.md` takes precedence when present.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// Work mode of the most recently created session; new sessions start in it.
+    #[serde(default)]
+    pub last_mode: WorkMode,
 }
 
 /// User-configurable global shortcuts, stored as readable combinations such as `Ctrl+,`.
@@ -153,6 +161,8 @@ impl Default for AppConfig {
             show_process: false,
             shortcuts: ShortcutConfig::default(),
             presets: TaskPresets::default(),
+            role: String::new(),
+            last_mode: WorkMode::default(),
         }
     }
 }

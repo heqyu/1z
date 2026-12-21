@@ -15,6 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::config::SessionModelConfig;
+use crate::mode::{ModeState, WorkMode};
 use crate::paths::AppPaths;
 use crate::util::{new_id, now_ms, title_from_prompt, truncate_chars};
 
@@ -58,13 +59,19 @@ pub struct Session {
     /// Skill names disabled for this session only (excluded from the model prompt).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<String>,
-    /// Goal injected into the current run; cleared automatically once the run completes.
+    /// Session goal set with `/goal`, injected into the next run and cleared on completion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<String>,
     /// Preset color tag ids assigned to this session (see [`SESSION_TAGS`]); shown as colored
     /// dots in the sidebar and grouped under the tag tab.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Work mode: which prompt template, tool set and checkpoint policy the session runs with.
+    #[serde(default)]
+    pub mode: WorkMode,
+    /// Runtime state of the work mode (workspace checkpoint / rollback flag).
+    #[serde(default, skip_serializing_if = "ModeState::is_empty")]
+    pub mode_state: ModeState,
     /// Timing/phase metrics captured while runs execute in the daemon.
     #[serde(default, skip_serializing_if = "SessionTrace::is_empty")]
     pub trace: SessionTrace,
@@ -132,6 +139,9 @@ pub struct TurnTrace {
     /// First token latency of the turn's first model request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_token_ms: Option<u64>,
+    /// Work mode the turn ran in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<WorkMode>,
     /// Ordered steps (model replies and tool calls) captured while the turn ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<TraceEvent>,
@@ -231,6 +241,8 @@ impl Session {
             disabled_skills: Vec::new(),
             goal: None,
             tags: Vec::new(),
+            mode: WorkMode::default(),
+            mode_state: ModeState::default(),
             trace: SessionTrace::default(),
         }
     }
@@ -673,6 +685,8 @@ fn fork_meta(source: &Session) -> Session {
         disabled_skills: source.disabled_skills.clone(),
         goal: source.goal.clone(),
         tags: Vec::new(),
+        mode: source.mode,
+        mode_state: ModeState::default(),
         trace: SessionTrace::default(),
     }
 }
@@ -757,7 +771,7 @@ pub fn estimate_provider_message_tokens(message: &rpi_ai::types::Message, replay
 /// Whether the active context contains a completed assistant response with provider-reported
 /// usage, which already includes the system prompt and tool definitions.
 pub fn active_context_has_usage(messages: &[AgentMessage]) -> bool {
-    crate::compact::active_context_messages(messages)
+    messages[crate::compact::active_context_start(messages)..]
         .iter()
         .rev()
         .any(|message| {
@@ -803,9 +817,10 @@ pub fn context_tokens_with_overhead_for(
     overhead_tokens: u64,
     replay_thinking: bool,
 ) -> u64 {
-    let active = crate::compact::active_context_messages(messages);
+    // Retained turns still contain their old provider usage, which covers pre-compaction input.
+    let since_checkpoint = &messages[crate::compact::active_context_start(messages)..];
     let mut anchored = None;
-    for (index, message) in active.iter().enumerate().rev() {
+    for (index, message) in since_checkpoint.iter().enumerate().rev() {
         if let AgentMessage::Assistant(assistant) = message {
             let usable = !matches!(
                 assistant.stop_reason,
@@ -813,7 +828,7 @@ pub fn context_tokens_with_overhead_for(
             );
             let reported = assistant.usage.context_tokens();
             if usable && reported > 0 {
-                let trailing: u64 = active[index + 1..]
+                let trailing: u64 = since_checkpoint[index + 1..]
                     .iter()
                     .map(|message| estimate_message_tokens_with_replay(message, replay_thinking))
                     .sum();
@@ -823,8 +838,8 @@ pub fn context_tokens_with_overhead_for(
         }
     }
     let mut total = anchored.unwrap_or_else(|| {
-        active
-            .iter()
+        crate::compact::active_context_messages(messages)
+            .into_iter()
             .map(|message| estimate_message_tokens_with_replay(message, replay_thinking))
             .sum::<u64>()
             .saturating_add(overhead_tokens)
@@ -893,6 +908,8 @@ fn open_connection(path: &Path) -> Connection {
              goal TEXT,
              model_config TEXT NOT NULL DEFAULT '{}',
              tags TEXT NOT NULL DEFAULT '[]',
+             mode TEXT NOT NULL DEFAULT 'collab',
+             mode_state TEXT NOT NULL DEFAULT '{}',
              trace TEXT NOT NULL DEFAULT '{}',
              message_count INTEGER NOT NULL DEFAULT 0
          );
@@ -941,6 +958,24 @@ fn open_connection(path: &Path) -> Connection {
             [],
         );
     }
+    // Databases without the work-mode columns get them with the collab defaults.
+    let has_mode = conn
+        .prepare("PRAGMA table_info(sessions)")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .map(|rows| rows.filter_map(Result::ok).any(|name| name == "mode"))
+        })
+        .unwrap_or(false);
+    if !has_mode {
+        let _ = conn.execute(
+            "ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'collab'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE sessions ADD COLUMN mode_state TEXT NOT NULL DEFAULT '{}'",
+            [],
+        );
+    }
     conn
 }
 
@@ -948,7 +983,8 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
     let mut stmt = conn
         .prepare(
             "SELECT id, title, workspace, created_at, updated_at, model, parent_id,
-                    disabled_mcps, disabled_skills, goal, trace, model_config, tags
+                    disabled_mcps, disabled_skills, goal, trace, model_config, tags,
+                    mode, mode_state
              FROM sessions WHERE id = ?1",
         )
         .map_err(db_err)?;
@@ -968,6 +1004,8 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
                 row.get::<_, String>(10)?,
                 row.get::<_, String>(11)?,
                 row.get::<_, String>(12)?,
+                row.get::<_, String>(13)?,
+                row.get::<_, String>(14)?,
             ))
         })
         .optional()
@@ -986,6 +1024,8 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         trace,
         model_config,
         tags,
+        mode,
+        mode_state,
     )) = row
     else {
         return Ok(None);
@@ -1005,6 +1045,8 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         disabled_skills: serde_json::from_str(&disabled_skills).unwrap_or_default(),
         goal,
         tags: serde_json::from_str(&tags).unwrap_or_default(),
+        mode: WorkMode::parse(&mode).unwrap_or_default(),
+        mode_state: serde_json::from_str(&mode_state).unwrap_or_default(),
         trace: serde_json::from_str(&trace).unwrap_or_default(),
     }))
 }
@@ -1024,11 +1066,13 @@ fn write_session_row(
         .map_err(|err| format!("无法序列化会话模型配置：{err}"))?;
     let tags = serde_json::to_string(&session.tags)
         .map_err(|err| format!("无法序列化会话标签：{err}"))?;
+    let mode_state = serde_json::to_string(&session.mode_state)
+        .map_err(|err| format!("无法序列化会话模式状态：{err}"))?;
     tx.execute(
         "INSERT INTO sessions (id, title, workspace, created_at, updated_at, model, parent_id,
                                disabled_mcps, disabled_skills, goal, trace, model_config,
-                               tags, message_count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                               tags, message_count, mode, mode_state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(id) DO UPDATE SET
              title = excluded.title,
              workspace = excluded.workspace,
@@ -1042,7 +1086,9 @@ fn write_session_row(
              trace = excluded.trace,
              model_config = excluded.model_config,
              tags = excluded.tags,
-             message_count = excluded.message_count",
+             message_count = excluded.message_count,
+             mode = excluded.mode,
+             mode_state = excluded.mode_state",
         params![
             session.id,
             session.title,
@@ -1058,6 +1104,8 @@ fn write_session_row(
             model_config,
             tags,
             message_count as i64,
+            session.mode.id(),
+            mode_state,
         ],
     )
     .map_err(db_err)?;
@@ -1203,11 +1251,10 @@ impl SessionStore {
         let payload = serde_json::to_string(&message)
             .map_err(|err| format!("无法序列化消息：{err}"))?;
         let seq = session.messages.len() as i64;
-        session.messages.push(message);
         session.updated_at = now_ms();
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(db_err)?;
-        write_session_row(&tx, session, session.messages.len())?;
+        write_session_row(&tx, session, session.messages.len() + 1)?;
         tx.execute(
             "INSERT INTO message_payloads (kind, payload) VALUES (?1, ?2)",
             params![kind, payload],
@@ -1220,6 +1267,9 @@ impl SessionStore {
         )
         .map_err(db_err)?;
         tx.commit().map_err(db_err)?;
+        // Keep the two vectors aligned even if SQLite rejected the write. A missing
+        // message is then detectable by the coordinator's end-of-turn reconciliation.
+        session.messages.push(message);
         session.payload_ids.push(message_id);
         Ok(())
     }
@@ -1294,8 +1344,15 @@ impl SessionStore {
 
     /// Loads one session by id.
     pub fn load(&self, id: &str) -> Option<Session> {
+        self.try_load(id).ok().flatten()
+    }
+
+    /// A failed read must not be mistaken for a missing session on a read-modify-write path.
+    pub fn try_load(&self, id: &str) -> Result<Option<Session>, String> {
         let conn = self.lock();
-        let mut session = read_session_row(&conn, id).ok()??;
+        let Some(mut session) = read_session_row(&conn, id)? else {
+            return Ok(None);
+        };
         let mut stmt = conn
             .prepare(
                 "SELECT sm.message_id, mp.payload
@@ -1304,19 +1361,20 @@ impl SessionStore {
                  WHERE sm.session_id = ?1
                  ORDER BY sm.seq",
             )
-            .ok()?;
+            .map_err(db_err)?;
         let rows = stmt
             .query_map(params![id], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })
-            .ok()?;
+            .map_err(db_err)?;
         for row in rows {
-            let (message_id, payload) = row.ok()?;
-            let message: AgentMessage = serde_json::from_str(&payload).ok()?;
+            let (message_id, payload) = row.map_err(db_err)?;
+            let message: AgentMessage = serde_json::from_str(&payload)
+                .map_err(|err| format!("无法读取会话 {id} 的消息 {message_id}：{err}"))?;
             session.messages.push(message);
             session.payload_ids.push(message_id);
         }
-        Some(session)
+        Ok(Some(session))
     }
 
     /// Lists all sessions, newest first, without reading message bodies.
@@ -1560,6 +1618,65 @@ mod tests {
     }
 
     #[test]
+    fn failed_append_can_be_retried_without_advancing_the_transcript() {
+        let dir = std::env::temp_dir().join(crate::util::new_id("1z-append-retry"));
+        let store = SessionStore::at(&dir);
+        let mut session = Session::new(&dir);
+        store
+            .append_message(&mut session, user("original"))
+            .unwrap();
+        let before = session.clone();
+        store
+            .lock()
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_append BEFORE INSERT ON session_messages
+             BEGIN SELECT RAISE(ABORT, 'write rejected'); END;",
+            )
+            .unwrap();
+        let err = store
+            .append_message(&mut session, assistant("retry"))
+            .unwrap_err();
+        assert!(err.contains("write rejected"));
+        assert_eq!(session.messages, before.messages);
+        assert_eq!(session.payload_ids, before.payload_ids);
+        assert_eq!(store.list()[0].message_count, 1);
+        store
+            .lock()
+            .execute_batch("DROP TRIGGER reject_append")
+            .unwrap();
+        store
+            .append_message(&mut session, assistant("retry"))
+            .unwrap();
+        let stored = store.try_load(&session.id).unwrap().unwrap();
+        assert_eq!(stored.messages, session.messages);
+        assert_eq!(stored.payload_ids, session.payload_ids);
+        assert_eq!(stored.messages.len(), 2);
+        drop(store);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn damaged_payload_is_distinct_from_a_missing_session() {
+        let dir = std::env::temp_dir().join(crate::util::new_id("1z-damaged-payload"));
+        let store = SessionStore::at(&dir);
+        let mut session = Session::new(&dir);
+        assert!(store.try_load(&session.id).unwrap().is_none());
+        store
+            .append_message(&mut session, user("original"))
+            .unwrap();
+        store
+            .lock()
+            .execute("UPDATE message_payloads SET payload = 'invalid'", [])
+            .unwrap();
+        assert!(store
+            .try_load(&session.id)
+            .unwrap_err()
+            .contains(&session.id));
+        drop(store);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn store_roundtrip_list_and_delete() {
         let dir = std::env::temp_dir().join(format!("1z-sessions-test-{}", crate::util::new_id("t")));
         let store = SessionStore::at(&dir);
@@ -1746,6 +1863,43 @@ mod tests {
             "old messages must not count toward active context: {used}"
         );
         assert!(!active_context_has_usage(&messages));
+    }
+
+    #[test]
+    fn retained_reply_tokens_are_estimated_without_reusing_pre_compaction_usage() {
+        let mut measured = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 2);
+        measured.stop_reason = StopReason::Stop;
+        measured.content = vec![Content::text("retain this exact answer")];
+        measured.usage.total_tokens = 30_000;
+        let recent = [
+            user("keep the question"),
+            AgentMessage::Assistant(Box::new(measured)),
+        ];
+        let summary = crate::compact::compaction_summary_message(
+            "older context",
+            serde_json::json!({"retained_turns": ["full"]}),
+            3,
+        );
+        let expected = recent.iter().map(estimate_message_tokens).sum::<u64>()
+            + estimate_message_tokens(&summary)
+            + 1_000;
+        let mut messages = Vec::from(recent);
+        messages.push(summary);
+        assert!(!active_context_has_usage(&messages));
+        assert_eq!(
+            context_tokens_with_overhead(&messages, None, 1_000),
+            expected
+        );
+
+        let mut measured = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 5);
+        measured.stop_reason = StopReason::Stop;
+        measured.usage.total_tokens = 1_500;
+        messages.extend([
+            user("follow up"),
+            AgentMessage::Assistant(Box::new(measured)),
+        ]);
+        assert!(active_context_has_usage(&messages));
+        assert_eq!(context_tokens_with_overhead(&messages, None, 1_000), 1_500);
     }
 
     #[test]

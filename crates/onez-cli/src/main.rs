@@ -10,24 +10,37 @@ use onez_core::daemon::{
 };
 use onez_core::session::Session;
 use onez_core::types::{AgentMessage, Content};
-use onez_core::AppPaths;
+use onez_core::{AppPaths, SessionModelConfig, WorkMode};
 
 fn usage() {
     println!(
         "1z-cli — 1z command line frontend (connects to the local 1z-daemon)\n\n\
          USAGE:\n  \
-         1z-cli run [--workspace <dir>] [--session <id>] <prompt...>\n  \
-         1z-cli chat [--workspace <dir>] [--session <id>]\n  \
+         1z-cli run [--workspace <dir>] [--session <id>] [--mode <mode>] <prompt...>\n  \
+         1z-cli chat [--workspace <dir>] [--session <id>] [--mode <mode>]\n  \
          1z-cli list\n  \
          1z-cli abort <session-id>\n  \
          1z-cli stop\n  \
          1z-cli ping\n\n\
+         MODES (--mode / -m，省略时沿用会话自身的模式，新会话为 collab):\n  \
+         collab          人机协作：{}\n  \
+         ptc             PTC：{}\n  \
+         blank           空白：{}\n\n\
          CHAT COMMANDS:\n  \
          /new            开始一个新会话\n  \
-         /id             显示当前会话 id 与工作区\n  \
+         /id             显示当前会话 id、工作区与工作模式\n  \
+         /mode [<mode>]  查看或选择工作模式\n  \
          /exit           退出（/quit 同义）\n  \
-         /help           显示帮助"
+         /help           显示帮助",
+        WorkMode::Collab.description(),
+        WorkMode::Ptc.description(),
+        WorkMode::Blank.description(),
     );
+}
+
+fn parse_mode(value: &str) -> Result<WorkMode, String> {
+    WorkMode::parse(value)
+        .ok_or_else(|| format!("未知工作模式：{value}（可选 collab / ptc / blank）"))
 }
 
 fn assistant_text(content: &[Content]) -> String {
@@ -74,19 +87,24 @@ fn run_turn(
     session: &Session,
     workspace: &Path,
     prompt: String,
+    mode: Option<WorkMode>,
 ) -> Result<(), String> {
     let session_id = session.id.clone();
     let (tx, rx) = mpsc::channel::<PushEvent>();
-    client.subscribe(move |push| {
+    // Each interactive turn has its own receiver. Close its socket on every exit path.
+    let _subscription = client.subscribe_scoped(move |push| {
         let _ = tx.send(push);
     })?;
-    client.start_run(
+    client.start_run_in_mode(
         &session_id,
         workspace,
         prompt,
         Vec::new(),
         session.disabled_mcps.clone(),
         session.disabled_skills.clone(),
+        None,
+        SessionModelConfig::default(),
+        mode,
     )?;
     loop {
         match rx.recv_timeout(Duration::from_secs(300)) {
@@ -125,7 +143,7 @@ fn run_turn(
                             return Err(error);
                         }
                         if aborted {
-                            eprintln!("aborted");
+                            return Err("本轮已中止".into());
                         }
                         return Ok(());
                     }
@@ -139,7 +157,9 @@ fn run_turn(
                     _ => {}
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err("等待后台运行超时".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err("等待后台运行超时".into());
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err("后台事件连接已断开（daemon 可能已退出）".into());
             }
@@ -159,6 +179,7 @@ fn resolve_workspace(workspace: Option<&Path>) -> Result<PathBuf, String> {
 fn cmd_run(client: &DaemonClient, args: &[String]) -> Result<(), String> {
     let mut workspace: Option<PathBuf> = None;
     let mut session_id: Option<String> = None;
+    let mut mode: Option<WorkMode> = None;
     let mut prompt_parts: Vec<String> = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -176,6 +197,13 @@ fn cmd_run(client: &DaemonClient, args: &[String]) -> Result<(), String> {
                     return Err("--session 需要一个会话 id".into());
                 };
                 session_id = Some(id.clone());
+            }
+            "--mode" | "-m" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err("--mode 需要一个工作模式".into());
+                };
+                mode = Some(parse_mode(value)?);
             }
             other => prompt_parts.push(other.to_string()),
         }
@@ -202,7 +230,7 @@ fn cmd_run(client: &DaemonClient, args: &[String]) -> Result<(), String> {
         }
     };
     println!("session: {}", session.id);
-    run_turn(client, &session, &workspace_path, prompt)
+    run_turn(client, &session, &workspace_path, prompt, mode)
 }
 
 fn display_path(path: &Path) -> String {
@@ -210,9 +238,12 @@ fn display_path(path: &Path) -> String {
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
 }
 
-fn parse_chat_args(args: &[String]) -> Result<(Option<PathBuf>, Option<String>), String> {
+fn parse_chat_args(
+    args: &[String],
+) -> Result<(Option<PathBuf>, Option<String>, Option<WorkMode>), String> {
     let mut workspace: Option<PathBuf> = None;
     let mut session_id: Option<String> = None;
+    let mut mode: Option<WorkMode> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -230,15 +261,22 @@ fn parse_chat_args(args: &[String]) -> Result<(Option<PathBuf>, Option<String>),
                 };
                 session_id = Some(id.clone());
             }
+            "--mode" | "-m" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    return Err("--mode 需要一个工作模式".into());
+                };
+                mode = Some(parse_mode(value)?);
+            }
             other => return Err(format!("未知参数：{other}（使用 --help 查看用法）")),
         }
         index += 1;
     }
-    Ok((workspace, session_id))
+    Ok((workspace, session_id, mode))
 }
 
 fn cmd_chat(client: &DaemonClient, args: &[String]) -> Result<(), String> {
-    let (workspace, session_id) = parse_chat_args(args)?;
+    let (workspace, session_id, mut mode) = parse_chat_args(args)?;
     let cwd = resolve_workspace(workspace.as_deref())?;
     let mut session = match session_id {
         Some(id) => client
@@ -256,7 +294,12 @@ fn cmd_chat(client: &DaemonClient, args: &[String]) -> Result<(), String> {
     };
 
     println!("1z-cli chat — 输入内容开始对话，/help 查看命令，/exit 退出");
-    println!("session: {}  workspace: {}", session.id, display_path(&workspace_path));
+    println!(
+        "session: {}  workspace: {}  mode: {}",
+        session.id,
+        display_path(&workspace_path),
+        mode.unwrap_or(session.mode).id()
+    );
 
     let stdin = std::io::stdin();
     let mut lines = stdin.lock().lines();
@@ -274,12 +317,20 @@ fn cmd_chat(client: &DaemonClient, args: &[String]) -> Result<(), String> {
         match input {
             "/exit" | "/quit" | ":q" => break,
             "/help" => {
-                println!("/new  开始新会话\n/id   显示当前会话 id 与工作区\n/exit 退出");
+                println!(
+                    "/new  开始新会话\n/id   显示当前会话 id、工作区与工作模式\n/mode [collab|ptc|blank] 查看或选择工作模式\n/exit 退出"
+                );
                 continue;
             }
             "/id" => {
                 println!("session: {}", session.id);
                 println!("workspace: {}", display_path(&workspace_path));
+                println!("mode: {}", mode.unwrap_or(session.mode).id());
+                continue;
+            }
+            "/mode" => {
+                let current = mode.unwrap_or(session.mode);
+                println!("mode: {} — {}", current.id(), current.description());
                 continue;
             }
             "/new" => {
@@ -290,6 +341,25 @@ fn cmd_chat(client: &DaemonClient, args: &[String]) -> Result<(), String> {
             }
             _ => {}
         }
+        if let Some(value) = input.strip_prefix("/mode ") {
+            match parse_mode(value) {
+                Ok(target) => {
+                    let current = mode.unwrap_or(session.mode);
+                    if !session.messages.is_empty() && !current.can_switch_to(target) {
+                        println!(
+                            "已有对话的会话不能从 {} 切换到 {}，先用 /new 开始新会话",
+                            current.id(),
+                            target.id()
+                        );
+                    } else {
+                        mode = Some(target);
+                        println!("mode: {} — {}", target.id(), target.description());
+                    }
+                }
+                Err(err) => println!("{err}"),
+            }
+            continue;
+        }
         // Reload from the daemon so per-session switches (MCP / skills) stay in sync.
         if let Ok(Some(latest)) = client.load_session(&session.id) {
             if !latest.workspace.is_empty() {
@@ -297,7 +367,7 @@ fn cmd_chat(client: &DaemonClient, args: &[String]) -> Result<(), String> {
             }
             session = latest;
         }
-        if let Err(err) = run_turn(client, &session, &workspace_path, input.to_string()) {
+        if let Err(err) = run_turn(client, &session, &workspace_path, input.to_string(), mode) {
             eprintln!("1z-cli: {err}");
         }
     }

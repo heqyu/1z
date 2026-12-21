@@ -4,6 +4,8 @@
 //! - `config.json` — app settings, provider definitions and credentials
 //! - `sessions.db` — SQLite database of conversations and messages
 //! - `memory/` — user-level memory (`MEMORY.md` index plus topic files)
+//! - `modes/` — user overrides of the per-mode system prompt templates
+//! - `checkpoints/` — shadow git repositories with workspace snapshots
 //!
 //! Skills follow the shared `.agents` convention, at the user and project levels:
 //! - user: `~/.agents/skills/<name>/SKILL.md`
@@ -67,6 +69,16 @@ impl AppPaths {
     /// SQLite database holding sessions, their messages and trace metadata.
     pub fn sessions_db(&self) -> PathBuf {
         self.home.join("sessions.db")
+    }
+
+    /// Shadow git repositories holding workspace checkpoints, one per workspace.
+    pub fn checkpoints_dir(&self) -> PathBuf {
+        self.home.join("checkpoints")
+    }
+
+    /// User overrides of the per-mode system prompt templates (`<mode>.md`).
+    pub fn mode_templates_dir(&self) -> PathBuf {
+        self.home.join("modes")
     }
 
     /// CodeBuddy's shared user-level config directory (`~/.codebuddy`).

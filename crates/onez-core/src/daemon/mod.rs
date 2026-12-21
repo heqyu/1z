@@ -5,6 +5,7 @@
 //! without interrupting active runs; reconnecting receives a [`DaemonSnapshot`] of live runs.
 
 pub mod client;
+mod lifecycle;
 pub mod protocol;
 pub mod server;
 
@@ -15,6 +16,7 @@ use crate::config::AppConfig;
 
 pub use client::{
     connect_or_spawn, ping_endpoint, restart_daemon, stop_daemon, DaemonClient, PushEvent,
+    Subscription,
 };
 pub use protocol::{
     ClientMessage, DaemonFile, DaemonSnapshot, Endpoint, ForkKind, Request, Response, RunSnapshot,
@@ -345,6 +347,389 @@ mod tests {
             !crate::session::repair_interrupted_session(&mut loaded),
             "recovered session must already be valid"
         );
+        drop(guard);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn wait_run_finished(rx: &mpsc::Receiver<PushEvent>, session_id: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(PushEvent::Event(UiEventWire::RunFinished { session_id: sid, .. }))
+                    if sid == session_id =>
+                {
+                    return;
+                }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        panic!("run {session_id} did not finish");
+    }
+
+    /// Exercise the public RPC path with two real connections. Wait for persistence via
+    /// MessageEnd instead of guessing how long the runtime needs to start streaming.
+    fn with_running_session(
+        check: impl FnOnce(&DaemonClient, &DaemonClient, &std::path::Path, &mpsc::Receiver<PushEvent>),
+    ) {
+        let root = std::env::temp_dir().join(crate::util::new_id("1z-daemon-lifecycle"));
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let paths = AppPaths::at(root.join("home"));
+        let provider = FauxProvider::new(
+            FauxScript::new()
+                .with_tokens_per_second(20.0)
+                .with_text("streaming ".repeat(100)),
+        );
+        let binding = RunBinding {
+            model: provider.default_model().clone(),
+            provider,
+            thinking_level: ThinkingLevel::Off,
+        };
+        let resolver: Resolver = Arc::new(move |_| Ok(binding.clone()));
+        let (endpoint, guard) = spawn_with_resolver(paths, resolver).unwrap();
+        let client = DaemonClient::connect(endpoint.clone()).unwrap();
+        let other = DaemonClient::connect(endpoint).unwrap();
+        let (tx, rx) = mpsc::channel();
+        client
+            .subscribe(move |push| {
+                let _ = tx.send(push);
+            })
+            .unwrap();
+        client
+            .start_run("live", &workspace, "first".into(), vec![], vec![], vec![])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let push = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if matches!(
+                push,
+                PushEvent::Event(UiEventWire::Agent {
+                    event: WireAgentEvent::MessageEnd {
+                        message: AgentMessage::User(_)
+                    },
+                    ..
+                })
+            ) {
+                break;
+            }
+        }
+        check(&client, &other, &workspace, &rx);
+        drop((client, other, guard));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn current_snapshot(client: &DaemonClient) -> DaemonSnapshot {
+        let (tx, rx) = mpsc::channel();
+        let _subscription = client
+            .subscribe_scoped(move |push| {
+                let _ = tx.send(push);
+            })
+            .unwrap();
+        match rx.recv_timeout(Duration::from_secs(2)).unwrap() {
+            PushEvent::Snapshot(snapshot) => snapshot,
+            other => panic!("expected initial snapshot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dropping_subscription_stops_reader_without_disconnecting_client() {
+        let root = std::env::temp_dir().join(crate::util::new_id("1z-subscription"));
+        let resolver: Resolver = Arc::new(|_| Err("unused".into()));
+        let (endpoint, guard) = spawn_with_resolver(AppPaths::at(&root), resolver).unwrap();
+        let client = DaemonClient::connect(endpoint).unwrap();
+        for _ in 0..3 {
+            let (tx, rx) = mpsc::channel();
+            let subscription = client
+                .subscribe_scoped(move |push| {
+                    let _ = tx.send(push);
+                })
+                .unwrap();
+            assert!(matches!(rx.try_recv(), Ok(PushEvent::Snapshot(_))));
+            drop(subscription);
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_secs(2)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ));
+        }
+        assert!(client.list_sessions().unwrap().is_empty());
+        drop((client, guard));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn simultaneous_starts_only_persist_the_winning_request() {
+        let root = std::env::temp_dir().join(crate::util::new_id("1z-daemon-race"));
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let resolver: Resolver = Arc::new(|_| {
+            let provider = FauxProvider::new(
+                FauxScript::new()
+                    .with_tokens_per_second(10.0)
+                    .with_text("still running ".repeat(50)),
+            );
+            Ok(RunBinding {
+                model: provider.default_model().clone(),
+                provider,
+                thinking_level: ThinkingLevel::Off,
+            })
+        });
+        let (endpoint, guard) =
+            spawn_with_resolver(AppPaths::at(root.join("home")), resolver).unwrap();
+        let observer = DaemonClient::connect(endpoint.clone()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        observer
+            .subscribe(move |push| {
+                let _ = tx.send(push);
+            })
+            .unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let clients = [
+            DaemonClient::connect(endpoint.clone()).unwrap(),
+            DaemonClient::connect(endpoint).unwrap(),
+        ];
+        let submit = |index: usize| {
+            let name = format!("client-{index}");
+            barrier.wait();
+            clients[index].start_run("race", &workspace, name.clone(), vec![], vec![], vec![name])
+        };
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(|| submit(0));
+            let second = submit(1);
+            [first.join().unwrap(), second]
+        });
+        let winner = match &results {
+            [Ok(()), Err(_)] => 0,
+            [Err(_), Ok(())] => 1,
+            _ => panic!("expected exactly one winner: {results:?}"),
+        };
+        let expected = vec![format!("client-{winner}")];
+        let stored = observer.load_session("race").unwrap().unwrap();
+        assert_eq!(stored.disabled_skills, expected);
+        let snapshot = current_snapshot(&observer);
+        assert_eq!(snapshot.runs.len(), 1);
+        assert_eq!(snapshot.active_sessions[0].disabled_skills, expected);
+        observer.abort("race").unwrap();
+        wait_run_finished(&rx, "race");
+        drop((observer, clients, guard));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejected_start_preserves_live_snapshot_settings_and_transcript() {
+        with_running_session(|client, other, workspace, rx| {
+            let before = client.load_session("live").unwrap().unwrap();
+            assert!(!before.messages.is_empty());
+            let error = other
+                .start_run_rewind(
+                    "live",
+                    workspace,
+                    "duplicate".into(),
+                    vec![],
+                    vec!["new-mcp".into()],
+                    vec!["new-skill".into()],
+                    Some(0),
+                    crate::SessionModelConfig::default(),
+                )
+                .unwrap_err();
+            assert!(error.contains("正在运行"), "{error}");
+            let after = other.load_session("live").unwrap().unwrap();
+            assert_eq!(after.disabled_skills, before.disabled_skills);
+            assert_eq!(after.disabled_mcps, before.disabled_mcps);
+            assert_eq!(after.messages, before.messages);
+            let snapshot = current_snapshot(other);
+            assert!(snapshot.runs.iter().any(|run| run.session_id == "live"));
+            assert!(snapshot.active_sessions.iter().any(|s| s.id == "live"));
+            client.abort("live").unwrap();
+            wait_run_finished(rx, "live");
+        });
+    }
+
+    #[test]
+    fn deleting_a_run_survives_its_terminal_event() {
+        with_running_session(|_, other, _, rx| {
+            other.delete_session("live").unwrap();
+            wait_run_finished(rx, "live");
+            assert!(other.load_session("live").unwrap().is_none());
+            assert!(other.list_sessions().unwrap().is_empty());
+            let snapshot = current_snapshot(other);
+            assert!(snapshot.runs.is_empty());
+            assert!(snapshot.active_sessions.is_empty());
+        });
+    }
+
+    #[test]
+    fn started_session_locks_mode_and_supports_checkpoint_rollback() {
+        use crate::mode::{WorkMode, ROLLBACK_NOTICE};
+        use rpi_ai::providers::faux::FauxStep;
+
+        let root = std::env::temp_dir().join(format!(
+            "1z-daemon-mode-test-{}",
+            crate::util::new_id("t")
+        ));
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("keep.txt"), "before").unwrap();
+        let paths = AppPaths::at(root.join("home"));
+        let script = FauxScript::new();
+        script.set_responses(vec![
+            FauxStep::tool_call(
+                "write",
+                serde_json::json!({"path": "made.txt", "content": "made by the run"}),
+            ),
+            FauxStep::text("DONE"),
+            FauxStep::text("PTC DONE"),
+            FauxStep::text("AFTER ROLLBACK"),
+        ]);
+        let provider = FauxProvider::new(script);
+        let model = provider.default_model().clone();
+        let binding = RunBinding {
+            provider,
+            model,
+            thinking_level: ThinkingLevel::Off,
+        };
+        let resolver: Resolver = Arc::new(move |_config: &AppConfig| Ok(binding.clone()));
+        let (endpoint, guard) = spawn_with_resolver(paths.clone(), resolver).unwrap();
+        let store = SessionStore::from_paths(&paths);
+        let client = DaemonClient::connect(endpoint).unwrap();
+        let (tx, rx) = mpsc::channel();
+        client
+            .subscribe(move |push| {
+                let _ = tx.send(push);
+            })
+            .unwrap();
+        let session_id = "s-daemon-mode";
+
+        client
+            .start_run_in_mode(
+                session_id,
+                &workspace,
+                "create made.txt".into(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                crate::SessionModelConfig::default(),
+                Some(WorkMode::Collab),
+            )
+            .unwrap();
+        assert!(
+            client
+                .set_session_mode(session_id, &workspace, WorkMode::Ptc)
+                .is_err(),
+            "the mode is fixed while the run is active"
+        );
+        wait_run_finished(&rx, session_id);
+
+        let session = store.load(session_id).expect("persisted session");
+        assert_eq!(session.mode, WorkMode::Collab);
+        assert!(session.mode_state.checkpoint.is_none());
+        assert!(!paths.checkpoints_dir().exists());
+        assert!(client.rollback_checkpoint(session_id).is_err());
+        assert_eq!(session.trace.turn_traces[0].mode, Some(WorkMode::Collab));
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("made.txt")).unwrap(),
+            "made by the run"
+        );
+
+        // Once a session has messages, switching to any other mode is rejected.
+        for target in [WorkMode::Ptc, WorkMode::Blank] {
+            let locked = client
+                .set_session_mode(session_id, &workspace, target)
+                .unwrap_err();
+            assert!(locked.contains("新建会话"), "{locked}");
+        }
+
+        // A PTC run creates a pre-run workspace snapshot that can be rolled back.
+        let ptc_session_id = "s-daemon-ptc";
+        client
+            .start_run_in_mode(
+                ptc_session_id,
+                &workspace,
+                "inspect workspace".into(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                crate::SessionModelConfig::default(),
+                Some(WorkMode::Ptc),
+            )
+            .unwrap();
+        wait_run_finished(&rx, ptc_session_id);
+        let ptc_session = store.load(ptc_session_id).expect("persisted ptc session");
+        assert_eq!(ptc_session.mode, WorkMode::Ptc);
+        assert!(ptc_session.mode_state.checkpoint.is_some());
+
+        std::fs::write(workspace.join("keep.txt"), "after").unwrap();
+        std::fs::write(workspace.join("later.txt"), "after").unwrap();
+        let rolled = client.rollback_checkpoint(ptc_session_id).unwrap();
+        assert!(rolled.mode_state.rolled_back);
+        assert!(!workspace.join("later.txt").exists());
+        assert!(workspace.join("made.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("keep.txt")).unwrap(),
+            "before"
+        );
+
+        client
+            .start_run(
+                ptc_session_id,
+                &workspace,
+                "what now".into(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+        wait_run_finished(&rx, ptc_session_id);
+        let session = store.load(ptc_session_id).expect("persisted ptc session");
+        assert!(!session.mode_state.rolled_back);
+        let last_user = session
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                AgentMessage::User(user) => Some(crate::session::user_message_text(user)),
+                _ => None,
+            })
+            .expect("user message");
+        assert!(last_user.starts_with(ROLLBACK_NOTICE), "{last_user}");
+        assert!(last_user.ends_with("what now"), "{last_user}");
+
+        let missing = client.rollback_checkpoint("s-daemon-mode-missing");
+        assert!(missing.is_err());
+        drop(client);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn empty_sessions_take_any_mode() {
+        use crate::mode::WorkMode;
+
+        let root = std::env::temp_dir().join(format!(
+            "1z-daemon-mode-switch-test-{}",
+            crate::util::new_id("t")
+        ));
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let paths = AppPaths::at(root.join("home"));
+        let resolver: Resolver = Arc::new(|_config: &AppConfig| Err("unused".into()));
+        let (endpoint, guard) = spawn_with_resolver(paths.clone(), resolver).unwrap();
+        let client = DaemonClient::connect(endpoint).unwrap();
+        for mode in WorkMode::MENU_ORDER {
+            let session = client
+                .set_session_mode("s-daemon-switch", &workspace, mode)
+                .unwrap();
+            assert_eq!(session.mode, mode);
+        }
+        let stored = SessionStore::from_paths(&paths)
+            .load("s-daemon-switch")
+            .expect("persisted session");
+        assert_eq!(stored.mode, WorkMode::Blank);
+        drop(client);
         drop(guard);
         let _ = std::fs::remove_dir_all(root);
     }

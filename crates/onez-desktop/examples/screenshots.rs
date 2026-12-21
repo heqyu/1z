@@ -12,10 +12,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use onez_ai_types::*;
 use onez_agent_msg::AgentMessage;
-use onez_desktop::app::{Page, ProviderFormEdit, RightTab, OnezApp, RunUi, SkillForm};
+use onez_desktop::app::{
+    OnezApp, Page, ProviderFormEdit, RightTab, RunUi, SettingsSection, SkillForm,
+};
 use onez_desktop::theme as app_theme;
 use onez_core::config::{ProviderForm, ProviderModelForm};
 use onez_core::paths::display_path;
+use onez_core::{ModeState, WorkMode};
 
 mod onez_ai_types {
     pub use rpi_ai::types::*;
@@ -102,13 +105,10 @@ fn sample_image_png() -> Vec<u8> {
 }
 
 fn save_session(home: &Path, session: &onez_core::Session) {
-    let dir = home.join("sessions");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join(format!("{}.json", session.id)),
-        serde_json::to_string(session).unwrap(),
-    )
-    .unwrap();
+    let mut session = session.clone();
+    onez_core::session::SessionStore::at(home)
+        .save(&mut session)
+        .unwrap();
 }
 
 fn render(
@@ -164,6 +164,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &project.join(".git/HEAD"),
         "ref: refs/heads/dev\n",
     );
+    // `objects` and `refs` make this a repository of its own, so git resolves ignore rules
+    // here instead of in whatever repository contains the output directory.
+    fs::create_dir_all(project.join(".git/objects")).unwrap();
+    fs::create_dir_all(project.join(".git/refs")).unwrap();
     write_file(
         &project.join("AGENTS.md"),
         "# 项目约定\n- 提交前运行 `cargo test --workspace`。\n- UI 文案使用简体中文，代码标识符使用英文。\n",
@@ -341,6 +345,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tool_ms: 1_600,
                 first_reply_ms: Some(9_800),
                 first_token_ms: Some(1_300),
+                mode: None,
                 events: vec![
                     onez_core::session::TraceEvent::Model {
                         at_ms: 9_800,
@@ -402,6 +407,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tool_ms: 0,
                 first_reply_ms: Some(12_400),
                 first_token_ms: Some(1_100),
+                mode: None,
                 events: vec![onez_core::session::TraceEvent::Model {
                     at_ms: 12_400,
                     elapsed_ms: 12_400,
@@ -681,6 +687,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     render(&mut app, &out_dir, "13_provider_dialog_light.png", true)?;
     app.provider_form = None;
+
+    // 18: work mode settings.
+    app.settings_section = SettingsSection::Modes;
+    app.config.role = "游戏客户端开发：负责战斗模块的客户端逻辑与表现".into();
+    render(&mut app, &out_dir, "18_settings_modes_light.png", true)?;
+
+    // 19: PTC conversation with a snapshot and rollback confirmation.
+    app.page = Page::Task;
+    app.open_session(&active.id);
+    let checkpoint = onez_core::checkpoint::create(&paths, &project, &active.id)?;
+    write_file(&project.join("tools/scan_assets.py"), "print('scan')\n");
+    write_file(&project.join("README.md"), "# demo\n\n整理后的说明。\n");
+    if let Some(session) = app.session.as_mut() {
+        session.mode = WorkMode::Ptc;
+        session.mode_state = ModeState {
+            checkpoint: Some(checkpoint.commit.clone()),
+            rolled_back: false,
+        };
+    }
+    app.right_tab = RightTab::Changes;
+    render(&mut app, &out_dir, "23_ptc_changes_light.png", true)?;
+
+    // 22: rollback confirmation.
+    app.begin_rollback_run();
+    render(&mut app, &out_dir, "22_rollback_dialog_light.png", true)?;
+    app.cancel_rollback_run();
+
+    // 24: blank mode has no system prompt.
+    if let Some(session) = app.session.as_mut() {
+        session.mode = WorkMode::Blank;
+        session.mode_state = ModeState::default();
+    }
+    app.right_tab = RightTab::Config;
+    render(&mut app, &out_dir, "24_blank_prompt_light.png", true)?;
 
     println!(
         "fixtures in {} (workspace {})",

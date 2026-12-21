@@ -12,9 +12,12 @@
 //! - [`session`]: persisted conversations and forking from a user message
 //! - [`diff`]: before/after snapshots of `write` / `edit` mutations and diff helpers
 //! - [`agent`]: the run service with append-to-queue, interrupt-and-send and abort
+//! - [`mode`]: work modes (blank, collab, PTC) and their per-session state
+//! - [`checkpoint`]: workspace snapshots in a shadow git repository, with rollback
 //! - [`markdown`]: a compact Markdown parser for rendering replies
 
 pub mod agent;
+pub mod checkpoint;
 pub mod commands;
 pub mod compact;
 pub mod config;
@@ -25,8 +28,10 @@ pub mod image;
 pub mod markdown;
 pub mod mcp;
 pub mod memory;
+pub mod mode;
 pub mod paths;
 pub mod prompt;
+pub mod request_trace;
 pub mod session;
 pub mod skills;
 pub mod title;
@@ -37,6 +42,7 @@ pub mod util;
 pub use agent::{AgentService, RunRequest, UiEvent};
 pub use config::{AppConfig, AppearancePref, ModelInfo, ProviderForm, ProviderModelForm, SessionModelConfig};
 pub use context::WorkspaceContext;
+pub use mode::{ModeState, WorkMode};
 pub use paths::AppPaths;
 pub use rpi_ai::ThinkingLevel;
 pub use session::{Session, SessionStore, SessionSummary};

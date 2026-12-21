@@ -113,7 +113,8 @@ pub struct FastshTool {
 impl FastshTool {
     pub fn new(exe: PathBuf, cwd: PathBuf) -> FastshTool {
         let description = format!(
-            "Execute a POSIX/bash command through fastsh, a fast native Windows command runner. \
+            "Execute a command through fastsh, a native Windows command runner with a subset of shell syntax. \
+Avoid shell for/while loops and other reserved words. Use a pipeline or a small script for iteration. \
 Builtins (rg, fd, awk, jq, sed, diff, wc, outline, slice, ls, echo, sleep, ...) run in-process \
 without spawning processes; other commands run as isolated external processes. Use POSIX syntax \
 and pipelines rather than PowerShell cmdlets. Returns stdout and stderr. Output is truncated to \

@@ -1,12 +1,14 @@
 //! Conversation compaction (`/compact`): summarize the transcript into one structured checkpoint
 //! message so later turns start from a small context instead of the full history.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use rpi_agent::message::{AgentMessage, CustomMessage};
 use rpi_agent::ConvertToLlm;
 use rpi_ai::provider::{CacheRetention, SimpleStreamOptions};
 use rpi_ai::types::{Content, Context, Message, StopReason, UserContent, UserMessage};
+use serde::{Deserialize, Serialize};
 
 use crate::agent::RunBinding;
 use crate::session::user_message_text;
@@ -17,7 +19,7 @@ pub const COMPACTION_SUMMARY_ROLE: &str = "compactionSummary";
 
 /// Prefix added when the summary is projected back into a provider-facing user message.
 pub const COMPACTION_CONTEXT_PREFIX: &str =
-    "以下是此前对话的上下文压缩摘要（原始对话已从上下文中移除），请在此基础上继续回答：";
+    "以下是较早对话的上下文压缩摘要。请结合后面的原始消息继续回答：";
 
 const SUMMARIZATION_SYSTEM_PROMPT: &str = "你是一个对话上下文压缩助手。用户会给你一段编程智能体与用户的对话记录，以及可选的会话目标和额外要求。请生成一份结构化的上下文检查点摘要，让另一个模型在不查看原始记录的情况下继续工作。\n只输出摘要正文，不要添加开场白或额外说明。默认使用与对话相同的语言。务必保留精确的文件路径、函数名、命令、错误信息、用户偏好和未完成事项。";
 
@@ -74,8 +76,7 @@ pub fn compaction_summary_message(
 
 /// Index of the last compaction summary in the visible transcript, or `0` when none exists.
 ///
-/// Messages before this index stay visible and persisted (`Session.messages`), but are excluded
-/// from model requests and from the active context estimate.
+/// Provider usage from messages before this index predates the checkpoint.
 pub fn active_context_start(messages: &[AgentMessage]) -> usize {
     messages
         .iter()
@@ -83,21 +84,257 @@ pub fn active_context_start(messages: &[AgentMessage]) -> usize {
         .unwrap_or(0)
 }
 
-/// The slice of the transcript that still forms the model's active context: the most recent
-/// compaction summary (when present) plus every message after it.
-pub fn active_context_messages(messages: &[AgentMessage]) -> &[AgentMessage] {
-    &messages[active_context_start(messages)..]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum RetainedTurn {
+    Full,
+    Exchange,
+    Question,
+}
+
+const MAX_RETAINED_TURNS: usize = 2;
+const UNKNOWN_WINDOW_RETENTION_TOKENS: u64 = 8_000;
+
+fn retained_turn_ranges(
+    messages: &[AgentMessage],
+    end: usize,
+    retained: &[RetainedTurn],
+) -> Vec<(Range<usize>, RetainedTurn)> {
+    if retained.is_empty() {
+        return Vec::new();
+    }
+    let mut end = end;
+    let mut ranges = Vec::with_capacity(retained.len());
+    for (index, kind) in messages[..end]
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(index, message)| matches!(message, AgentMessage::User(_)).then_some(index))
+        .zip(retained.iter().rev().copied())
+    {
+        ranges.push((index..end, kind));
+        end = index;
+    }
+    ranges.reverse();
+    ranges
+}
+
+fn prior_retention(
+    messages: &[AgentMessage],
+    checkpoint: usize,
+) -> Vec<(Range<usize>, RetainedTurn)> {
+    let Some(AgentMessage::Custom(marker)) = messages.get(checkpoint) else {
+        return Vec::new();
+    };
+    if marker.role != COMPACTION_SUMMARY_ROLE {
+        return Vec::new();
+    }
+    let Some(retained) = marker.data.get("retained_turns") else {
+        return Vec::new();
+    };
+    let Ok(retained) = Vec::<RetainedTurn>::deserialize(retained) else {
+        return Vec::new();
+    };
+    if retained.len() > MAX_RETAINED_TURNS {
+        return Vec::new();
+    }
+    retained_turn_ranges(messages, checkpoint, &retained)
+}
+
+fn is_standalone_answer(message: &AgentMessage) -> bool {
+    matches!(message, AgentMessage::Assistant(reply)
+        if !reply.content.iter().any(|part| matches!(part, Content::ToolCall(_)))
+            && reply.content.iter().any(|part| matches!(part, Content::Text(text) if !text.text.trim().is_empty())))
+}
+
+fn retained_indices(
+    messages: &[AgentMessage],
+    turn: Range<usize>,
+    kind: RetainedTurn,
+) -> impl Iterator<Item = usize> + '_ {
+    let question = turn.start;
+    let answer = (kind == RetainedTurn::Exchange)
+        .then(|| {
+            turn.clone()
+                .rev()
+                .find(|&index| !matches!(messages[index], AgentMessage::Custom(_)))
+                .filter(|&index| is_standalone_answer(&messages[index]))
+        })
+        .flatten();
+    turn.filter(move |&index| match kind {
+        RetainedTurn::Full => !is_compaction_summary(&messages[index]),
+        RetainedTurn::Exchange | RetainedTurn::Question => {
+            index == question || Some(index) == answer
+        }
+    })
+}
+
+fn active_context_order(messages: &[AgentMessage]) -> Vec<usize> {
+    let checkpoint = active_context_start(messages);
+    if !messages.get(checkpoint).is_some_and(is_compaction_summary) {
+        return (0..messages.len()).collect();
+    }
+    std::iter::once(checkpoint)
+        .chain(
+            prior_retention(messages, checkpoint)
+                .into_iter()
+                .flat_map(|(range, kind)| retained_indices(messages, range, kind)),
+        )
+        .chain(checkpoint + 1..messages.len())
+        .collect()
+}
+
+/// The latest checkpoint followed by retained original turns and messages added since it.
+pub fn active_context_messages(messages: &[AgentMessage]) -> Vec<&AgentMessage> {
+    active_context_order(messages)
+        .into_iter()
+        .map(|index| &messages[index])
+        .collect()
 }
 
 /// Whether the active context contains at least one real conversation message to summarize.
 pub fn has_compactable_content(messages: &[AgentMessage]) -> bool {
-    active_context_messages(messages)
+    let checkpoint = active_context_start(messages);
+    messages[checkpoint..]
         .iter()
         .any(|message| !matches!(message, AgentMessage::Custom(_)))
+        || !prior_retention(messages, checkpoint).is_empty()
+}
+
+pub(crate) struct CompactionPlan {
+    summarize: Vec<usize>,
+    retained: Vec<RetainedTurn>,
+}
+
+impl CompactionPlan {
+    pub(crate) fn summary_messages<'a>(
+        &'a self,
+        messages: &'a [AgentMessage],
+    ) -> impl Iterator<Item = &'a AgentMessage> {
+        self.summarize.iter().map(|&index| &messages[index])
+    }
+
+    pub(crate) fn checkpoint(&self, summary: &str, auto: bool, before_tokens: u64) -> AgentMessage {
+        let now = now_ms();
+        compaction_summary_message(
+            summary,
+            serde_json::json!({
+                "auto": auto,
+                "compacted_at": now,
+                "messages_compacted": self.summarize.len(),
+                "before_tokens": before_tokens,
+                "retained_turns": self.retained,
+            }),
+            now,
+        )
+    }
+}
+
+/// Prefer whole recent turns within a quarter of the window. In an oversized latest turn,
+/// reserve the original question and final answer ahead of tool traffic. Leave headroom for
+/// the checkpoint, new prompt, and output.
+pub(crate) fn plan_compaction(
+    messages: &[AgentMessage],
+    window: u64,
+    request_overhead: u64,
+    replay_thinking: bool,
+) -> Option<CompactionPlan> {
+    let active = active_context_order(messages);
+    let question_positions: Vec<usize> = active
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(position, &index)| {
+            matches!(messages[index], AgentMessage::User(_)).then_some(position)
+        })
+        .take(MAX_RETAINED_TURNS)
+        .collect();
+    let mut retained = Vec::new();
+    if let Some(&latest) = question_positions.first() {
+        let hard_limit = if window == 0 {
+            UNKNOWN_WINDOW_RETENTION_TOKENS
+        } else {
+            (window - window / 4).saturating_sub(with_fit_margin(request_overhead))
+        };
+        let soft_limit = if window == 0 {
+            hard_limit
+        } else {
+            (window / 4).min(hard_limit)
+        };
+        let tokens = |index: usize| {
+            with_fit_margin(crate::session::estimate_message_tokens_with_replay(
+                &messages[index],
+                replay_thinking,
+            ))
+        };
+        let total = |range: Range<usize>| active[range].iter().copied().map(tokens).sum::<u64>();
+        let inherited = prior_retention(messages, active_context_start(messages));
+        let turn_kind = |position: usize| {
+            inherited
+                .iter()
+                .find(|(range, _)| range.start == active[position])
+                .map_or(RetainedTurn::Full, |(_, kind)| *kind)
+        };
+        let whole_turn = total(latest..active.len());
+        let latest_retention = if whole_turn <= soft_limit {
+            Some((turn_kind(latest), whole_turn))
+        } else {
+            let question_tokens = tokens(active[latest]);
+            (question_tokens <= hard_limit).then(|| {
+                let answer_tokens = active[latest + 1..]
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&index| !matches!(messages[index], AgentMessage::Custom(_)))
+                    .filter(|&index| is_standalone_answer(&messages[index]))
+                    .map(tokens);
+                match answer_tokens {
+                    Some(answer) if answer <= hard_limit - question_tokens => {
+                        (RetainedTurn::Exchange, question_tokens + answer)
+                    }
+                    _ => (RetainedTurn::Question, question_tokens),
+                }
+            })
+        };
+        if let Some((latest_kind, latest_tokens)) = latest_retention {
+            if let Some(&previous) = question_positions.get(1) {
+                if total(previous..latest).saturating_add(latest_tokens) <= soft_limit {
+                    retained.push(turn_kind(previous));
+                }
+            }
+            retained.push(latest_kind);
+        }
+    }
+
+    let kept: Vec<usize> = retained_turn_ranges(messages, messages.len(), &retained)
+        .into_iter()
+        .flat_map(|(range, kind)| retained_indices(messages, range, kind))
+        .collect();
+    let summarize: Vec<usize> = active
+        .into_iter()
+        .filter(|index| kept.binary_search(index).is_err())
+        .collect();
+    summarize
+        .iter()
+        .any(|&index| !matches!(messages[index], AgentMessage::Custom(_)))
+        .then_some(CompactionPlan {
+            summarize,
+            retained,
+        })
+}
+
+/// Whether an idle context has content to summarize after protecting the recent turns.
+pub fn has_compactable_content_for(
+    messages: &[AgentMessage],
+    window: u64,
+    overhead: u64,
+    replay_thinking: bool,
+) -> bool {
+    plan_compaction(messages, window, overhead, replay_thinking).is_some()
 }
 
 /// Flattens the transcript into a readable text block for the summarization prompt.
-pub fn serialize_conversation(messages: &[AgentMessage]) -> String {
+pub fn serialize_conversation<'a>(messages: impl IntoIterator<Item = &'a AgentMessage>) -> String {
     let mut out = String::new();
     for message in messages {
         match message {
@@ -156,12 +393,12 @@ pub fn serialize_conversation(messages: &[AgentMessage]) -> String {
 }
 
 /// Builds the user prompt for the summarization request.
-pub fn summary_prompt(
-    messages: &[AgentMessage],
+pub fn summary_prompt<'a>(
+    messages: impl IntoIterator<Item = &'a AgentMessage>,
     goal: Option<&str>,
     instructions: Option<&str>,
 ) -> String {
-    let mut out = String::from("请把下面的对话压缩成结构化上下文检查点摘要。\n\n");
+    let mut out = String::from("请把下面的对话压缩成结构化上下文检查点摘要。若有近期原文被保留，它会在后续请求中与摘要一同提供。\n\n");
     if let Some(goal) = goal.map(str::trim).filter(|goal| !goal.is_empty()) {
         out.push_str(&format!("会话目标（必须保留在摘要中）：\n{goal}\n\n"));
     }
@@ -176,11 +413,13 @@ pub fn summary_prompt(
 }
 
 /// Asks the run's model to summarize `messages` into one structured checkpoint summary.
-pub async fn summarize(
+pub async fn summarize<'a>(
     binding: &RunBinding,
-    messages: &[AgentMessage],
+    messages: impl IntoIterator<Item = &'a AgentMessage> + Send,
     goal: Option<&str>,
     instructions: Option<&str>,
+    session_id: &str,
+    request_id: &str,
 ) -> Result<String, String> {
     let prompt = summary_prompt(messages, goal, instructions);
     let context = Context {
@@ -191,11 +430,17 @@ pub async fn summarize(
         ))],
         tools: Vec::new(),
     };
-    let options = SimpleStreamOptions {
+    let mut options = SimpleStreamOptions {
         cache_retention: CacheRetention::None,
         max_retries: Some(1),
         ..SimpleStreamOptions::default()
     };
+    crate::request_trace::apply_request_headers(
+        &mut options,
+        session_id,
+        request_id,
+        &binding.model.id,
+    );
     let stream = binding
         .provider
         .stream_simple(&binding.model, &context, &options)
@@ -262,18 +507,66 @@ fn compress_message_for_model(message: Message) -> Message {
     }
 }
 
-/// Projects `AgentMessage`s to provider-facing messages: earlier history before the latest
-/// compaction summary is dropped, the summary becomes a user message carrying the summary, and
-/// other custom messages are dropped. Image blocks are compressed to WebP for the model.
+/// Projects the latest checkpoint and retained messages in logical order. The checkpoint
+/// becomes a user message, and image blocks are compressed to WebP for the model.
 pub fn project_to_provider(messages: impl IntoIterator<Item = AgentMessage>) -> Vec<Message> {
     let messages: Vec<AgentMessage> = messages.into_iter().collect();
-    let active: Vec<AgentMessage> = active_context_messages(&messages).to_vec();
-    let mut out = Vec::new();
-    for message in active {
+    let order = active_context_order(&messages);
+    let mut out = Vec::with_capacity(order.len());
+    let mut messages: Vec<Option<AgentMessage>> = messages.into_iter().map(Some).collect();
+    let mut active = order
+        .into_iter()
+        .filter_map(|index| messages[index].take())
+        .peekable();
+    while let Some(message) = active.next() {
         match message {
             AgentMessage::User(user) => out.push(Message::User(user)),
-            AgentMessage::Assistant(assistant) => out.push(Message::Assistant(assistant)),
-            AgentMessage::ToolResult(result) => out.push(Message::ToolResult(result)),
+            AgentMessage::Assistant(mut assistant) => {
+                // Cancellation can leave a partial call in the last streamed assistant.
+                // Match only adjacent results in this batch. Never replay a tool or invent a
+                // successful result. The UI, SQLite transcript and forks keep the original.
+                let mut results = std::collections::HashMap::new();
+                while let Some(AgentMessage::ToolResult(result)) =
+                    active.next_if(|msg| matches!(msg, AgentMessage::ToolResult(_)))
+                {
+                    results.entry(result.tool_call_id.clone()).or_insert(result);
+                }
+                let mut ordered = Vec::with_capacity(results.len());
+                let original_len = assistant.content.len();
+                assistant.content.retain(|block| {
+                    let Content::ToolCall(call) = block else {
+                        return true;
+                    };
+                    if call.id.is_empty() || call.name.is_empty() {
+                        return false;
+                    }
+                    let Some(result) = results.remove(&call.id) else {
+                        return false;
+                    };
+                    ordered.push(Message::ToolResult(result));
+                    true
+                });
+                if ordered.is_empty()
+                    && (assistant.content.len() != original_len
+                        || matches!(
+                            assistant.stop_reason,
+                            StopReason::Aborted | StopReason::Error
+                        ))
+                {
+                    let has_text = assistant.content.iter().any(
+                        |block| matches!(block, Content::Text(text) if !text.text.trim().is_empty()),
+                    );
+                    if !has_text {
+                        continue;
+                    }
+                    if assistant.stop_reason == StopReason::ToolUse {
+                        assistant.stop_reason = StopReason::Stop;
+                    }
+                }
+                out.push(Message::Assistant(assistant));
+                out.extend(ordered);
+            }
+            AgentMessage::ToolResult(_) => {} // orphan: never cross a turn boundary
             AgentMessage::Custom(custom) if custom.role == COMPACTION_SUMMARY_ROLE => {
                 let text = Content::text_only(&custom.content, "\n").trim().to_string();
                 if !text.is_empty() {
@@ -321,10 +614,12 @@ pub fn convert_to_llm_with_budget(
     replay_thinking: bool,
 ) -> ConvertToLlm {
     Arc::new(move |messages| {
-        let active = active_context_messages(&messages);
-        let preserve_summary = active
-            .first()
-            .is_some_and(|message| is_compaction_summary(message) && !compaction_summary_text(message).is_empty());
+        let preserve_summary =
+            messages
+                .get(active_context_start(&messages))
+                .is_some_and(|message| {
+                    is_compaction_summary(message) && !compaction_summary_text(message).is_empty()
+                });
         let projected = project_to_provider(messages);
         let projected = fit_provider_messages_to_budget_keeping(
             projected,
@@ -469,7 +764,7 @@ pub fn fit_messages_to_budget_for(
 ) -> Vec<AgentMessage> {
     let active = active_context_messages(messages);
     if budget_tokens == 0 || active.is_empty() {
-        return active.to_vec();
+        return active.into_iter().cloned().collect();
     }
     let per_message: Vec<u64> = active
         .iter()
@@ -481,7 +776,7 @@ pub fn fit_messages_to_budget_for(
         })
         .collect();
     let overhead_tokens = with_fit_margin(overhead_tokens);
-    let anchor_len = usize::from(is_compaction_summary(&active[0]));
+    let anchor_len = usize::from(is_compaction_summary(active[0]));
     let sum = |from: usize, to: usize| per_message[from..to].iter().sum::<u64>();
     let mut remaining: u64 = per_message.iter().sum();
 
@@ -517,10 +812,10 @@ pub fn fit_messages_to_budget_for(
         tail_from = next_step;
     }
 
-    if let Some(last_user) = last_user {
+    let kept = if let Some(last_user) = last_user {
         // Keep the anchor, the surviving older turns through the latest prompt, then the
         // surviving tool-loop steps of the current turn.
-        let mut kept: Vec<AgentMessage> = active[..anchor_len].to_vec();
+        let mut kept = active[..anchor_len].to_vec();
         if head_from <= last_user {
             kept.extend_from_slice(&active[head_from..=last_user]);
         }
@@ -530,7 +825,8 @@ pub fn fit_messages_to_budget_for(
         kept
     } else {
         [&active[..anchor_len], &active[tail_from..]].concat()
-    }
+    };
+    kept.into_iter().cloned().collect()
 }
 
 #[cfg(test)]
@@ -558,6 +854,114 @@ mod tests {
             }),
         ];
         AgentMessage::Assistant(Box::new(message))
+    }
+
+    fn plain_answer(text: &str, ts: i64) -> AgentMessage {
+        let mut message = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", ts);
+        message.stop_reason = StopReason::Stop;
+        message.content = vec![Content::text(text)];
+        AgentMessage::Assistant(Box::new(message))
+    }
+
+    #[test]
+    fn repeated_compaction_preserves_recent_turns_across_checkpoint_markers() {
+        let mut messages = vec![
+            user("too old", 1),
+            plain_answer("old answer", 2),
+            user("first retained", 3),
+            plain_answer("first retained answer", 4),
+            user("second retained", 5),
+            plain_answer("second retained answer", 6),
+        ];
+        let first = plan_compaction(&messages, 32_768, 1_000, false).unwrap();
+        assert_eq!(
+            first.summary_messages(&messages).collect::<Vec<_>>(),
+            [&messages[0], &messages[1]]
+        );
+        messages.push(first.checkpoint("first checkpoint", false, 0));
+        assert!(plan_compaction(&messages, 32_768, 1_000, false).is_none());
+        messages.extend([user("new question", 7), plain_answer("new answer", 8)]);
+        let second = plan_compaction(&messages, 32_768, 1_000, false).unwrap();
+        assert_eq!(
+            second.summary_messages(&messages).collect::<Vec<_>>(),
+            [&messages[6], &messages[2], &messages[3]]
+        );
+        messages.push(second.checkpoint("second checkpoint", true, 0));
+        let active = active_context_messages(&messages);
+        assert_eq!(
+            active,
+            [
+                &messages[9],
+                &messages[4],
+                &messages[5],
+                &messages[7],
+                &messages[8]
+            ]
+        );
+        let fitted = fit_messages_to_budget_for(&messages, 32_768, 1_000, false);
+        assert_eq!(project_to_provider(fitted), project_to_provider(messages));
+    }
+
+    #[test]
+    fn retains_one_or_two_complete_turns_based_on_budget() {
+        let messages = vec![
+            user("old", 1),
+            plain_answer("answer", 2),
+            user(&"older text ".repeat(1_050), 3),
+            plain_answer("second answer", 4),
+            user("latest", 5),
+            plain_answer("answer", 6),
+        ];
+        let small = plan_compaction(&messages, 8_192, 512, false).unwrap();
+        assert_eq!(small.retained, [RetainedTurn::Full]);
+        let large = plan_compaction(&messages, 32_768, 512, false).unwrap();
+        assert_eq!(large.retained, [RetainedTurn::Full, RetainedTurn::Full]);
+    }
+
+    #[test]
+    fn large_tool_batch_is_summarized_with_recent_question_and_answer_left_raw() {
+        let mut messages = vec![
+            user("previous question", 1),
+            plain_answer("previous answer", 2),
+            user("latest question", 3),
+            assistant("checking", 4),
+            tool_result("call-1", &"long output ".repeat(10_000), 5),
+            plain_answer("exact latest answer", 6),
+        ];
+        let plan = plan_compaction(&messages, 32_768, 1_000, false).unwrap();
+        assert_eq!(plan.retained, [RetainedTurn::Full, RetainedTurn::Exchange]);
+        assert_eq!(
+            plan.summary_messages(&messages).collect::<Vec<_>>(),
+            [&messages[3], &messages[4]]
+        );
+        let input = summary_prompt(plan.summary_messages(&messages), None, None);
+        assert!(input.contains("long output"));
+        assert!(!input.contains("exact latest answer"));
+        messages.push(plan.checkpoint("tool findings", false, 0));
+        assert_eq!(
+            active_context_messages(&messages),
+            [&messages[6], &messages[0], &messages[1], &messages[2], &messages[5]]
+        );
+        assert!(plan_compaction(&messages, 32_768, 1_000, false).is_none());
+
+        // The regular projection still sends both sides of a small retained tool exchange.
+        let mut small = vec![
+            user("older question", 1),
+            plain_answer("old answer", 2),
+            user("previous", 3),
+            plain_answer("previous answer", 4),
+            user("latest question", 5),
+            assistant("checking", 6),
+            tool_result("call-1", "small output", 7),
+            plain_answer("exact latest answer", 8),
+        ];
+        let plan = plan_compaction(&small, 32_768, 1_000, false).unwrap();
+        small.push(plan.checkpoint("older findings", false, 0));
+        let projected = project_to_provider(small);
+        assert!(
+            matches!(projected.as_slice(), [_, _, _, Message::User(_), Message::Assistant(call), Message::ToolResult(result), Message::Assistant(_)]
+            if call.content.iter().any(|content| matches!(content, Content::ToolCall(tool) if tool.id == result.tool_call_id)))
+        );
     }
 
     #[test]
@@ -734,6 +1138,62 @@ mod tests {
             }),
         ];
         AgentMessage::Assistant(Box::new(message))
+    }
+
+    #[tokio::test]
+    async fn interrupted_tool_calls_never_cross_into_the_next_request() {
+        let mut interrupted = thinking_assistant("partial", "pending", 1);
+        let AgentMessage::Assistant(reply) = &mut interrupted else {
+            unreachable!()
+        };
+        reply.stop_reason = StopReason::Aborted;
+        let history = vec![user("first", 0), interrupted, user("replace", 2)];
+        let request = convert_to_llm_with_budget(600_000, 0, true)(history.clone()).await;
+        assert_eq!(request.len(), 2);
+        assert!(request.iter().all(|msg| matches!(msg, Message::User(_))));
+        assert_eq!(history.len(), 3);
+    }
+
+    #[test]
+    fn interrupted_parallel_batch_keeps_only_paired_results_in_call_order() {
+        let mut batch = thinking_assistant("thinking", "first", 2);
+        let AgentMessage::Assistant(reply) = &mut batch else {
+            unreachable!()
+        };
+        for id in ["missing", "last"] {
+            let mut block = reply.content[1].clone();
+            let Content::ToolCall(call) = &mut block else {
+                unreachable!()
+            };
+            call.id = id.into();
+            reply.content.push(block);
+        }
+        let request = project_to_provider(vec![
+            user("first", 0),
+            tool_result("orphan", "early", 1),
+            batch,
+            tool_result("last", "ok", 3),
+            tool_result("first", "ok", 4),
+            tool_result("last", "duplicate", 5),
+            user("replace", 6),
+            tool_result("missing", "too late", 7),
+        ]);
+        assert_eq!(request.len(), 5);
+        let Message::Assistant(reply) = &request[1] else {
+            panic!("expected assistant")
+        };
+        let ids: Vec<_> = reply
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                Content::ToolCall(call) => Some(call.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, ["first", "last"]);
+        assert!(matches!(&request[2], Message::ToolResult(r) if r.tool_call_id == "first"));
+        assert!(matches!(&request[3], Message::ToolResult(r) if r.tool_call_id == "last"));
+        assert!(matches!(&request[4], Message::User(_)));
     }
 
     #[test]

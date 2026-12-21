@@ -675,6 +675,7 @@ mod tests {
             turns: 2,
             turn_traces: vec![crate::session::TurnTrace {
                 turn: 1,
+                mode: None,
                 duration_ms: 2_400,
                 model_ms: 1_500,
                 tool_ms: 600,

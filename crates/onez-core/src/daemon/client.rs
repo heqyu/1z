@@ -1,8 +1,8 @@
-//! Loopback IPC client used by the desktop UI and future CLI frontends.
+//! Loopback IPC client shared by the desktop UI and CLI.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use rpi_ai::types::ImageContent;
 use crate::config::SessionModelConfig;
+use crate::mode::WorkMode;
 use crate::paths::AppPaths;
 use crate::session::{Session, SessionSummary};
 
@@ -33,11 +34,23 @@ struct CommandChannel {
     reader: BufReader<TcpStream>,
 }
 
+/// Dropping this handle unblocks the reader even if the daemon sends no further events.
+/// The independent command connection and any running jobs stay alive.
+#[must_use = "keep the subscription alive while receiving events"]
+pub struct Subscription(TcpStream);
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
 /// Blocking IPC client. Commands use one request/response connection; events use a separate
 /// subscription connection with a background reader thread.
 pub struct DaemonClient {
     endpoint: Endpoint,
     channel: Mutex<CommandChannel>,
+    subscriptions: Mutex<Vec<Subscription>>,
     next_id: AtomicU64,
 }
 
@@ -118,11 +131,14 @@ impl DaemonClient {
             },
         )?;
         match read_server_message(&mut reader)? {
-            ServerMessage::Welcome { protocol } if protocol == PROTOCOL_VERSION => Ok(DaemonClient {
-                endpoint,
-                channel: Mutex::new(CommandChannel { writer, reader }),
-                next_id: AtomicU64::new(1),
-            }),
+            ServerMessage::Welcome { protocol } if protocol == PROTOCOL_VERSION => {
+                Ok(DaemonClient {
+                    endpoint,
+                    channel: Mutex::new(CommandChannel { writer, reader }),
+                    subscriptions: Mutex::new(Vec::new()),
+                    next_id: AtomicU64::new(1),
+                })
+            }
             ServerMessage::Welcome { protocol } => Err(format!(
                 "后台服务协议版本不兼容（服务端 {protocol}，客户端 {PROTOCOL_VERSION}）"
             )),
@@ -161,9 +177,22 @@ impl DaemonClient {
         }
     }
 
-    /// Opens a subscription connection. The initial snapshot is delivered synchronously before
-    /// this returns; subsequent snapshots/events arrive on a background thread.
+    /// Keeps a subscription open for the lifetime of this client.
     pub fn subscribe(&self, on_push: impl Fn(PushEvent) + Send + 'static) -> Result<(), String> {
+        let subscription = self.subscribe_scoped(on_push)?;
+        self.subscriptions
+            .lock()
+            .map_err(|_| "后台订阅锁已损坏".to_string())?
+            .push(subscription);
+        Ok(())
+    }
+
+    /// Delivers the initial snapshot synchronously, then reads events on a background
+    /// thread until the caller drops the returned handle or the daemon disconnects.
+    pub fn subscribe_scoped(
+        &self,
+        on_push: impl Fn(PushEvent) + Send + 'static,
+    ) -> Result<Subscription, String> {
         let stream = connect_raw(&self.endpoint)?;
         let _ = stream.set_nodelay(true);
         let reader_stream = stream
@@ -204,7 +233,7 @@ impl DaemonClient {
                 }
             })
             .map_err(|err| format!("无法启动事件订阅线程：{err}"))?;
-        Ok(())
+        Ok(Subscription(writer))
     }
 
     pub fn start_run(
@@ -239,6 +268,33 @@ impl DaemonClient {
         rewind_to: Option<usize>,
         model_config: SessionModelConfig,
     ) -> Result<(), String> {
+        self.start_run_in_mode(
+            session_id,
+            workspace,
+            text,
+            images,
+            disabled_mcps,
+            disabled_skills,
+            rewind_to,
+            model_config,
+            None,
+        )
+    }
+
+    /// Starts a run in `mode`; `None` keeps the work mode stored with the session.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_run_in_mode(
+        &self,
+        session_id: &str,
+        workspace: &Path,
+        text: String,
+        images: Vec<ImageContent>,
+        disabled_mcps: Vec<String>,
+        disabled_skills: Vec<String>,
+        rewind_to: Option<usize>,
+        model_config: SessionModelConfig,
+        mode: Option<WorkMode>,
+    ) -> Result<(), String> {
         self.expect_ok(Request::StartRun {
             session_id: session_id.to_string(),
             workspace: workspace.to_path_buf(),
@@ -248,6 +304,7 @@ impl DaemonClient {
             disabled_skills,
             rewind_to,
             model_config,
+            mode,
         })
     }
 
@@ -400,10 +457,50 @@ impl DaemonClient {
         workspace: &Path,
         goal: Option<String>,
     ) -> Result<Session, String> {
+        self.set_session_goal_in_mode(session_id, workspace, goal, None)
+    }
+
+    /// Supplies the work mode when this command creates a new session.
+    pub fn set_session_goal_in_mode(
+        &self,
+        session_id: &str,
+        workspace: &Path,
+        goal: Option<String>,
+        mode: Option<WorkMode>,
+    ) -> Result<Session, String> {
         match self.request(Request::SetSessionGoal {
             session_id: session_id.to_string(),
             workspace: workspace.to_path_buf(),
             goal,
+            mode,
+        })? {
+            Response::SessionUpdated { session } => Ok(session),
+            other => Err(format!("后台服务返回了意外结果：{other:?}")),
+        }
+    }
+
+    /// Sets the work mode of an idle session, creating the session when needed.
+    pub fn set_session_mode(
+        &self,
+        session_id: &str,
+        workspace: &Path,
+        mode: WorkMode,
+    ) -> Result<Session, String> {
+        match self.request(Request::SetSessionMode {
+            session_id: session_id.to_string(),
+            workspace: workspace.to_path_buf(),
+            mode,
+        })? {
+            Response::SessionUpdated { session } => Ok(session),
+            other => Err(format!("后台服务返回了意外结果：{other:?}")),
+        }
+    }
+
+    /// Restores the PTC session's workspace to its pre-run checkpoint and returns the updated
+    /// session.
+    pub fn rollback_checkpoint(&self, session_id: &str) -> Result<Session, String> {
+        match self.request(Request::RollbackCheckpoint {
+            session_id: session_id.to_string(),
         })? {
             Response::SessionUpdated { session } => Ok(session),
             other => Err(format!("后台服务返回了意外结果：{other:?}")),

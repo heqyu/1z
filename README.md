@@ -32,6 +32,14 @@
 |---|
 | ![深色](docs/screenshots/04_chat_dark.png) |
 
+| 工作模式设置 | PTC 快照回退确认 |
+|---|---|
+| ![工作模式设置](docs/screenshots/18_settings_modes_light.png) | ![回退确认](docs/screenshots/22_rollback_dialog_light.png) |
+
+| PTC：按运行快照查看变更 | 空白模式：无系统提示词 |
+|---|---|
+| ![PTC 变更](docs/screenshots/23_ptc_changes_light.png) | ![空白模式提示词](docs/screenshots/24_blank_prompt_light.png) |
+
 ## 功能
 
 - **前后端分离（守护进程架构）**：Agent 运行、队列与运行中的会话落盘都在独立常驻进程 `1z-daemon` 中，桌面端与 CLI 通过本机 TCP 上的 JSON 协议连接（地址与 token 写在 `~/.1z/daemon.json`，日志在 `~/.1z/daemon.log`）。关闭或重启前端不会中断正在执行的对话，执行过程与最终结果由 daemon 持续写入会话文件；前端重新打开会自动连回 daemon，收到运行快照（流式中的回复、工具状态、队列）并继续接收事件。`1z.exe` 连接不到 daemon 时会自动拉起同目录的 `1z-daemon.exe`。若 daemon 在运行中被强制终止（崩溃 / 被杀进程），下次启动时会先自动修复所有未完成的会话：把缺少对应工具结果的 assistant `tool_call` 替换为带中断说明的「已停止」回复并丢弃部分 / 孤立的工具结果，给末尾只有用户提问或只有工具结果而没有最终回复的轮次补上中断说明，并把因工具记录不匹配而失败的 400 错误替换为可继续操作的中断说明，保证后续请求不会因 `tool calls and tool results do not match` 被模型服务商拒绝，会话可以直接继续说下去；前端打开会话时也会对未运行中的会话做同样的内存修复以立即正确展示。
@@ -67,8 +75,9 @@
 - **思考强度跟随模型配置**：输入框工具栏的思考强度菜单只列出当前模型声明支持的档位（不支持的模型直接隐藏），默认取模型支持的中/高档位；用户选择会记住，且**按会话隔离**——每个会话在 `Session.model_config` 中保存自己的模型、思考强度与上下文预算，修改 A 会话的配置不会影响 B 会话（新会话创建时复制当前全局默认值作为起点，之后各自独立）；没有打开会话时修改的是新任务的全局默认值（`config.json` 的 `default_provider` / `default_model` / `thinking_by_model` / `context_window_by_model`）。不同厂商、不同模型的档位与上下文长度以各自配置为准（例如 Hy4 flash：1M 上下文，默认 `high`，支持 `high` / `off`）。运行前按会话自己的模型与思考强度构造请求。
 - **上下文窗口可调（按模型、按会话）**：同一个模型可以在「模型配置的上下文窗口」以内选择更小的上下文预算（最低 32K，例如 1M 模型提供 `300K` / `600K` / `1M` 三档，512K 模型提供 `150K` / `300K` / `512K`），选择按会话保存到 `Session.model_config`（`context_window_by_model`），切换到其他会话或重启后各自保持。入口在输入框工具栏：思考强度旁显示当前上下文预算的下拉菜单（列出模型档位），以及圆形进度环（悬停显示上下文构成：系统提示词 / 工具及子智能体 / 对话消息 / 连接器及 MCP / 技能，点击弹出上下文预算滑杆）；选择模型原生上限时清除覆盖项，模型配置改小时自动按新上限封顶。该预算不是模型 API 参数，而是客户端预算：用于上下文进度百分比（`已用 / 预算`、70% / 90% 变色）和下一步请求裁剪——每轮发送前按当前生效上下文 + 系统提示词 / 工具定义估算，超出预算时从模型请求中丢弃最早的完整轮次（保留最近一次压缩摘要作为锚点、始终保留最新一轮，工具调用与其结果成组保留），界面与 `sessions.db` 中的完整历史不变；所有历史仍按完整记录统计 Token 与轨迹。需要摘要式压缩时仍可手动执行 `/compact`。
 - **上下文进度与自动压缩**：输入框工具栏以圆形进度环展示当前上下文占比（70% / 90% 以上变色），数字 `上下文 xx%` 同时作为无障碍名称；悬停进度环弹出上下文用量卡片，显示百分比、已使用 / 窗口 tokens、分段占比条与五类构成（系统提示词、工具及子智能体、对话消息、连接器及 MCP、技能）的估算 tokens。右侧「概览」顶部展示当前模型、上下文长度与思考强度（运行中 / 空闲状态；空闲时在输入框工具栏修改），上下文构成卡片用同一组数据展示更细的分类（工具输出、对话与思考、工具定义、技能与项目指令、系统提示词、连接器及 MCP）。窗口长度取当前模型配置的上下文窗口，若用户设置了更小的上下文预算则取该预算；已用 token 优先取最近一次有效响应的真实 usage，其后的新消息 / 工具结果按文本长度估算，流式输出时包含当前回复；尚无可用 usage（新会话或刚完成 `/compact`）时按当前生效上下文估算并计入系统提示词与工具定义（中文等 CJK 字符按约 1 token/字估算），避免压缩后严重低估。所有 token 数量统一以 K / M 单位显示（如 `422.9K / 1M`、`Tokens: 381.7K`；接近 1M 的数值会正确进位为 `1M` 而不是 `1024K`）。**自动压缩机制**：估算的下一轮请求占用达到上下文预算的 **90%** 时自动调用当前模型生成结构化摘要并追加为检查点（`compact::should_auto_compact`）；在每轮发送前（运行中）与回合结束后 / 切换模型或上下文预算导致当前会话超过阈值时（空闲时）触发，期间输入框上方显示「正在自动压缩上下文（上下文超过 90% 阈值）…」横幅并弹出提示，完成后提示 `已自动压缩上下文（超过 90% 阈值）：X → Y tokens` 并追加可展开的「上下文已压缩」摘要卡片；摘要失败时提示用户并回退到按预算裁剪较早完整轮次，不中断当前任务。
-- **斜杠指令（/goal、/compact）**：输入框键入 `/` 时，补全面板按「指令」「最近使用」「Skills」分组列出内置指令与技能，`↑` `↓` 选择、`Enter`/`Tab` 接受；发送以 `/指令名` 开头的消息时优先按内置指令本地处理，不会发给模型（指令名与技能同名时指令优先），运行中也可使用 `/goal`，`/compact` 需等待任务结束。`/goal <目标>` 通过 daemon 保存到会话（新会话会自动创建），以「目标」横幅显示在输入框上方并展示在右侧「配置 → 会话目标」，同时注入后续每轮系统提示词（`{{goal}}` 占位符；自定义模板缺少占位符时会自动附加段落）；**模型成功完成一轮回复后目标会自动清除**（持久化的 `Session.goal` 置空并广播 `SessionGoalCleared` 事件，横幅消失），运行被中止或出错时则保留目标，`/goal` 查看当前目标，`/goal clear` 手动清除。`/compact [额外要求]` 在 daemon 中异步调用当前模型把当前生效上下文总结为结构化检查点摘要（目标 / 约束 / 进展 / 决策 / 下一步 / 关键上下文），完成后在对话末尾追加一条可展开的「上下文已压缩」摘要卡片：**之前的提问与回答仍完整保留在界面和会话文件中**，但后续模型请求只携带最近的摘要及其之后的消息（旧消息不再进入上下文窗口），输入框下方的上下文进度也按压缩后的生效上下文计算；压缩期间输入框上方显示「正在压缩上下文…」，并暂时阻止发送新消息。右侧「轨迹」的 Token / 工具调用统计继续按完整会话历史累计。
-- **配置与提示词组装结果查看**：右侧「会话信息 → 配置」集中展示会话目标、当前模型（推理强度、上下文窗口与「调整」）、技能（按会话开关，关闭后不进入系统提示词）、MCP 服务（按会话开关，显示全局已停用）、项目指令（可在系统编辑器中打开）、记忆与系统提示词；系统提示词与运行路径共用 `onez_core::agent::assemble_system_prompt_with_filters`，按段落（基础提示 / Working style / Reply style / Tools / Environment / Memory / Skills 等）折叠展示，可逐段展开或一键复制全文，并显示估算 tokens（K/M 单位）。系统提示词要求回答简短直接，修改代码后不要复述代码或 diff（只概述改动与验证结果，diff 由右侧「变更」面板查看），并鼓励在同一轮并行发起相互独立的工具调用。提示词模板位于仓库 `prompts/system.md`（Markdown，工具调用规则直接写在模板中、逐工具细节由原生工具 schema 提供；动态段落占位符为 `{{mcp}}`、`{{environment}}`、`{{goal}}`、`{{memory}}`、`{{project_instructions}}`、`{{skills}}`），也可用 `~/.1z/system.md` 覆盖；每轮重新读取，编辑保存后下一轮即生效，无需重新编译或重启（找不到文件时回退内置副本）。
+- **斜杠指令（/goal、/compact）**：输入框键入 `/` 时，补全面板按「指令」「最近使用」「Skills」分组列出内置指令与技能，`↑` `↓` 选择、`Enter`/`Tab` 接受；发送以 `/指令名` 开头的消息时优先按内置指令本地处理，不会发给模型（指令名与技能同名时指令优先），运行中也可使用 `/goal`，`/compact` 需等待任务结束。`/goal <目标>` 通过 daemon 保存到会话，可在输入框上方和右侧「配置 → 会话目标」查看，并会注入系统提示词的 `{{goal}}` 段落，成功结束后自动清除目标。运行被中止或出错时保留目标，`/goal` 查看当前目标，`/goal clear` 手动清除。`/compact [额外要求]` 在 daemon 中异步调用当前模型把较早的有效上下文总结为结构化检查点摘要（目标 / 约束 / 进展 / 决策 / 下一步 / 关键上下文），完成后在对话末尾追加一条可展开的「上下文已压缩」摘要卡片：**之前的提问与回答仍完整保留在界面和会话文件中**。后续模型请求依次携带最新摘要、保留的近期原始问答和新消息。优先保留最近一轮完整问答，预算充足时保留两轮。工具输出过大时，将工具批次纳入摘要，优先保留原始问题和最终回答。只剩近期问答且已符合保留预算时，无需生成新摘要。输入框下方的上下文进度也按压缩后的有效上下文计算；压缩期间输入框上方显示「正在压缩上下文…」，并暂时阻止发送新消息。右侧「轨迹」的 Token / 工具调用统计继续按完整会话历史累计。
+- **工作模式**：每个会话在开始对话前通过输入框工具栏的模式菜单选择工作模式，新会话使用「设置 → 工作模式 → 新会话的工作模式」（`config.json` 的 `last_mode`）。**对话开始后（已有消息或运行中）工作模式锁定**（与工作区一致，模式按钮禁用），需要换模式时新建任务再切换。提供三种工作模式：**人机协作**（默认）使用完整提示词结构与工具集，并把「我的职责」（`role`，工作区 `.1z/role.md` 优先于设置页）注入系统提示词的 `## User role` 段落：模型只做职责内的事，遇到职责外工作或外部依赖时先完成不受阻的部分并放置明确标记的占位实现，再在末尾按对象写协作说明（背景、需要的交付物与规格、验收标准）；**PTC** 只提供一个 shell 工具（Windows 优先 fastsh，其次 Git Bash，最后 PowerShell），不连接 MCP，模型编写脚本自建工具完成任务，运行前用影子 Git 仓库给工作区打快照（`~/.1z/checkpoints/`，不触碰用户仓库的索引、分支与 stash），变更面板展示最近一次运行快照与当前工作区的差异，输入框上方提供「回退本次运行」按钮，确认后恢复被修改和删除的文件并移除新增文件，下一条用户消息会附带系统提示告知模型已回退；**空白**不发送系统提示词，用于测试裸模能力，工具集与人机协作一致。
+- **配置与提示词组装结果查看**：右侧「会话信息 → 配置」集中展示会话目标、当前模型（推理强度、上下文窗口与「调整」）、技能（按会话开关，关闭后不进入系统提示词）、MCP 服务（按会话开关，显示全局已停用）、项目指令（可在系统编辑器中打开）、记忆与系统提示词；系统提示词与运行路径共用 `onez_core::agent::assemble_system_prompt_with`（按当前会话的工作模式组装），按段落（基础提示 / Working style / Reply style / Tools / Environment / Memory / Skills 等）折叠展示，可逐段展开或一键复制全文，并显示估算 tokens（K/M 单位）。系统提示词要求回答简短直接，修改代码后不要复述代码或 diff（只概述改动与验证结果，diff 由右侧「变更」面板查看），并鼓励在同一轮并行发起相互独立的工具调用。提示词模板按模式位于仓库 `prompts/modes/<mode>.md`（`collab.md` / `ptc.md`，Markdown，工具调用规则直接写在模板中、逐工具细节由原生工具 schema 提供；动态段落占位符为 `{{mcp}}`、`{{environment}}`、`{{goal}}`、`{{memory}}`、`{{project_instructions}}`、`{{skills}}`，人机协作另有 `{{role}}`，PTC 自定义模板可用 `{{checkpoint}}`），可用 `~/.1z/modes/<mode>.md`（人机协作还可用 `~/.1z/system.md`）覆盖；每轮重新读取，编辑保存后下一轮即生效，无需重新编译或重启（找不到文件时回退内置副本）。空白模式没有模板，请求中不携带系统提示词。
 - **对话轨迹（耗时与用量统计）**：右侧「会话信息 → 轨迹」顶部以卡片展示总时长、开始时间、轮次、模型 / 工具 / 其他耗时堆叠条，以及首字延迟、输出速率、模型调用、输入、输出、工具调用等统计（模型调用按助手回复计数，工具调用按实际工具调用计数）；下方可按「全部 / 思考 / 工具 / 失败」筛选并搜索，按轮次列出实际的思考文本与工具调用事件（失败标红，轮次标题显示该轮工具调用次数「N 次调用」），点击事件可展开思考正文或工具输出并复制，按最新轮次在前逆序展示，默认只展开最近一轮、其余轮次收起，点击轮次标题可单独展开 / 折叠，以及一键全部展开 / 收起事件。总时长、轮次、工具调用与 Token 由对话记录推导，旧会话也能还原；模型 / 工具耗时与响应延迟由 `1z-daemon` 的会话协调线程在运行期间按事件记录（模型耗时按助手消息从发起到结束累计，工具耗时取并行工具区间的并集，首次回复 / 模型首字按轮次 / 请求采样后取中位数），随 `SessionTrace` 持久化到会话 JSON，并通过 `TraceUpdated` 事件实时推送到前端；旧会话未记录耗时则显示 `—` 并给出说明。
 - **外观**：暖色浅色 / 深色主题，顶栏一键切换；默认窗口 1600×820，可自由缩放，关闭时记住窗口大小并在下次启动恢复（超过屏幕工作区时自动收缩到可用范围）；拖动缩放窗口时右侧会话信息面板始终贴靠窗口右边缘并随窗口收缩（面板最窄 260px、对话区至少保留 420px，直到窗口最小宽度 980px），对话区超长内容会被裁剪，不会把面板挤出窗口。
 - **概览、变更、轨迹与配置（右侧会话信息）**：面板与对话区之间的分隔线可左右拖动（260–760px，并随窗口宽度为对话区保留至少 420px；也可聚焦后用方向键微调），宽度会记入配置并在下次启动恢复。顶部标签为「概览 / 变更 N / 轨迹 N 失败 / 配置」：**概览**以卡片展示上下文构成（分段条 + 各类 tokens）、耗时（模型 / 工具 / 其他堆叠条与工具调用 / 失败 / 输出速率 / 输入 / 输出统计）、变更（最近轮次 / 整体的文件数与 ±行数，过程产物默认隐藏）与配置摘要（技能 / MCP / 记忆 / 项目指令），并可一键跳到压缩、变更、轨迹与配置；**变更**顶部可切换「按轮次 / 整体」，头部显示文件数、±行数与「回滚本轮改动」，以紧凑平铺列表展示成功写入的文件（轮次标题使用独立底色条与间距区分、可点击折叠并在滚动时吸顶；文件列表独立滚动并为滚动条预留右侧空间；单击行内联预览、双击在编辑器中打开，悬停显示回滚与打开图标，行内展示文件名、相对目录、±行数与 A/M/D），失败的写入不再展示；回滚仅作用于最新一轮的改动（旧轮次视为已通过，不显示回滚入口）；新建的过程产物默认过滤隐藏（依据会话来源、项目 `.gitignore`、`.1z/tmp` 约定、用户提及与其他改动文件引用，而非目录或后缀），并在列表上方提供一键显示；下方内联 Diff 固定在列表底部的预览区域（拖动分隔线可调节预览高度，内容超长时在预览区内滚动），显示带行号与红绿底的增删行，并提供「在编辑器打开」（按「设置 → 通用 → Diff 打开程序」启动外部程序，支持 `{old}` / `{new}` / `{diff}` 占位符）与「回滚此文件」（用快照中的旧内容恢复文件，新增文件则删除）；**轨迹**顶部显示耗时堆叠条与首字延迟 / 输出速率 / 输入 / 输出统计，下方可按全部 / 思考 / 工具 / 失败筛选并搜索，按轮次列出实际思考与工具调用事件，点击轮次标题可折叠整轮，点击事件展开思考正文或工具输出并支持复制与「全部展开」；**配置**包含上文所述的会话目标、技能、MCP、项目指令、记忆与可折叠系统提示词（模型与上下文窗口/思考强度统一由任务页输入框工具栏调整）。
@@ -77,7 +86,7 @@
 
 ## 快速开始
 
-环境要求：Rust 1.88+；Workspace 通过路径依赖引用同级的 `pi-rust/` 与 `../cpui/`。
+需要 Rust 1.88+。Workspace 通过路径依赖引用 `../deps/pi-rust/` 和 `../cpui/`。目录布局及隔离运行方法见[接续开发指南](docs/development.md)。
 
 ```bash
 # 在 E:\aigc\1z 下：一次构建桌面端、守护进程与 CLI
@@ -92,7 +101,9 @@ cargo build --release
 ```bash
 ./target/release/1z-cli run --workspace E:\aigc\1z "解释一下这个工程"   # 新建会话并执行
 ./target/release/1z-cli run --session <id> "继续"                       # 继续已有会话
-./target/release/1z-cli chat [--workspace <dir>] [--session <id>]     # 交互式对话（/new /id /help /exit）
+./target/release/1z-cli run --workspace E:\aigc\1z --mode ptc "整理这个工程的 README"   # 指定工作模式执行
+./target/release/1z-cli chat [--workspace <dir>] [--session <id>]     # 交互式对话（/new /id /mode /help /exit）
+./target/release/1z-cli chat --workspace E:\aigc\1z --mode ptc        # 以 PTC 模式开始交互式对话
 ./target/release/1z-cli list                                         # 列出会话
 ./target/release/1z-cli abort <id>                                   # 停止该会话当前运行
 ./target/release/1z-cli stop                                         # 请求守护进程退出
@@ -152,13 +163,15 @@ cp -r templates/user/memory ~/.1z/memory
 ~/.1z/                         # 应用主目录（1Z_HOME 可覆盖）
 ├── config.json                # 界面偏好、默认模型、服务商与 API Key
 ├── memory/                    # 用户级记忆（MEMORY.md 索引 + 带 frontmatter 的主题文件）
-├── system.md                  # 可选：覆盖系统提示词模板（优先于仓库 prompts/system.md）
+├── system.md                  # 可选：覆盖人机协作模式的系统提示词模板（~/.1z/modes/collab.md 优先）
+├── modes/<mode>.md            # 可选：按模式覆盖系统提示词模板（collab / ptc）
 ├── rename.md                  # 可选：覆盖新会话自动重命名提示词模板（优先于仓库 prompts/rename.md）
 ├── AGENTS.md                  # 用户级指令（可选，只读注入）
 ├── daemon.json                # 运行中 daemon 的监听端口、token、pid 与协议版本（自动生成）
 ├── daemon.lock                # daemon 单实例锁（自动生成）
 ├── daemon.log                 # daemon 日志（由前端自动拉起时追加写入）
 ├── sessions.db                # SQLite 会话库（sessions 元数据、message_payloads 消息正文、session_messages 映射；WAL）
+├── checkpoints/               # PTC 工作区快照
 └── diffs/
     ├── snapshots/<会话>/<调用>/ # write / edit 的 old.txt、new.txt、meta.json
     └── open/<会话>/<文件>/      # 点击「打开 Diff」生成的 old.txt、new.txt、change.diff
@@ -169,6 +182,7 @@ cp -r templates/user/memory ~/.1z/memory
 <workspace>/
 ├── .agents/skills/<name>/SKILL.md # 项目级技能
 ├── .1z/memory/                # 项目级记忆（工程目录内：MEMORY.md 索引 + 主题文件）
+├── .1z/role.md                # 可选：工作区职责说明（人机协作模式的 {{role}}，优先于设置页）
 ├── AGENTS.md / CLAUDE.md      # 项目指令（按 AGENTS.override.md → AGENTS.md → CLAUDE.md 取第一个）
 └── .git/                      # 用于在输入框下方显示当前分支（只读 .git/HEAD）
 ```
@@ -176,7 +190,7 @@ cp -r templates/user/memory ~/.1z/memory
 各来源的加载优先级：
 
 - 技能：`<ws>/.agents/skills` → `~/.agents/skills`，同名先加载者胜出（项目覆盖用户）。
-- 系统提示词模板：`~/.1z/system.md`（可选覆盖）→ 仓库根目录 `prompts/system.md`（从可执行文件 / 当前目录向上查找）→ 内置副本；占位符之外的文字可自由编辑，未知占位符原样保留。
+- 系统提示词模板：`~/.1z/modes/<mode>.md`（可选覆盖）→（仅人机协作）`~/.1z/system.md` → 仓库根目录 `prompts/modes/<mode>.md`（从可执行文件 / 当前目录向上查找）→ 内置副本；空白模式没有模板；占位符之外的文字可自由编辑，未知占位符原样保留。
 - 自动重命名模板：`~/.1z/rename.md`（可选覆盖）→ 仓库根目录 `prompts/rename.md` → 内置副本；`{{prompt}}`（或 `{{message}}`）占位符替换为第一条用户消息，未写占位符时追加在末尾。
 - 每轮对话开始前都会重新读取提示词模板、技能、记忆与项目指令并组装系统提示词，因此在界面或磁盘上修改后下一轮立即生效。
 
@@ -184,17 +198,19 @@ cp -r templates/user/memory ~/.1z/memory
 
 ```
 prompts/
-├── system.md     系统提示词 Markdown 模板（运行时读取，编辑后下一轮生效）
+├── modes/        按工作模式的系统提示词 Markdown 模板（collab.md / ptc.md，运行时读取，编辑后下一轮生效）
 └── rename.md     新会话自动重命名提示词 Markdown 模板（运行时读取，编辑后下一个新会话生效）
 
 crates/
 ├── onez-core/      无界面内核（可独立作为库使用）
-│   ├── config.rs    AppConfig(~/.1z/config.json)（含按模型思考强度与上下文预算、用户级任务预设 presets、快捷键）、服务商表单、模型目录、rpi-runtime 解析、上下文预算档位
+│   ├── config.rs    AppConfig(~/.1z/config.json)（含按模型思考强度与上下文预算、用户级任务预设 presets、快捷键、职责 role 与 last_mode）、服务商表单、模型目录、rpi-runtime 解析、上下文预算档位
+│   ├── mode.rs     工作模式定义（blank / collab / ptc）、ModeState、职责解析与回退提示语
+│   ├── checkpoint.rs 工作区快照影子 git 仓库（创建、变更列表、文件回读、回退、审查命令）
 │   ├── diff.rs      write / edit 文件快照（old/new/meta）、行数统计、unified patch 与 Diff 程序命令拼装
 │   ├── paths.rs    数据目录（~/.1z 应用主目录）与 .agents 技能根目录解析
 │   ├── skills.rs   .agents/skills 下 SKILL.md 加载/创建/更新/删除、已有技能文件夹目录链接（link_skill_dir / 删除仅移除链接）、系统提示词清单、/技能 展开与回显
 │   ├── memory.rs    CodeBuddy 风格记忆（MEMORY.md 索引 + frontmatter 主题文件）、原子写入、索引同步、记忆目录解析、项目指令文件发现
-│   ├── prompt.rs    提示词模板加载（Markdown + 占位符）与动态段落组装（环境 / 会话目标 / 记忆 / MCP / 项目指令 / 技能）
+│   ├── prompt.rs    按模式加载提示词模板（Markdown + 占位符）与动态段落组装（职责 / 快照 / 环境 / 会话目标 / 记忆 / MCP / 项目指令 / 技能）
 │   ├── title.rs     新会话自动重命名：rename.md 模板加载与占位符填充、模型标题生成与清洗、是否允许覆盖的判定
 │   ├── commands.rs  内置斜杠指令注册与解析（/goal、/compact），供补全与发送路径共用
 │   ├── compact.rs   /compact 摘要提示词、模型摘要调用、compactionSummary 消息、LLM 边界投影与按上下文预算裁剪请求（fit_messages_to_budget）
@@ -203,16 +219,20 @@ crates/
 │   ├── trace.rs     对话轨迹汇总（TraceSummary 会话统计、summarize_turns 逐轮拆分与事件推导、紧凑时长格式化）
 │   ├── tools.rs     自定义 AgentTool：memory_read / memory_write / memory_delete / memory_list（user/project 作用域）、fastsh、web_search
 │   ├── markdown.rs  轻量 Markdown 块级/行内解析器
-│   ├── daemon/      守护进程与 IPC：protocol.rs（JSON 协议）、client.rs（DaemonClient/自动拉起）、server.rs（AgentService 承载、会话落盘协调、事件广播与运行快照）
-│   └── agent.rs     AgentService：Tokio 运行时 + 受控运行循环（队列/中断/停止）+ UiEvent
-├── 1z-daemon/    常驻后台进程（bin `1z-daemon`）：持有 AgentService 与会话持久化，脱离前端生命周期
-├── 1z-cli/       命令行前端（bin `1z-cli`）：复用同一 daemon 协议
+│   ├── daemon/      协议、客户端、会话并发控制与服务启动
+│   │   └── server/  连接和订阅（transport）、RPC 请求（requests）、会话落盘与事件广播（coordinator）
+│   ├── agent.rs     AgentService、运行请求、UiEvent 与公开接口
+│   └── agent/       运行循环、队列中断、提示词与预算、工具装配和运行测试
+├── onez-daemon/    常驻后台进程（bin `1z-daemon`）：持有 AgentService 与会话持久化，脱离前端生命周期
+├── onez-cli/       命令行前端（bin `1z-cli`）：复用同一 daemon 协议
 └── onez-desktop/   基于 CPUI 的桌面端（bin `1z`）
-    ├── app.rs       OnezApp 状态机、事件处理、会话/技能/记忆/模型操作、窗口骨架（通过 DaemonClient 驱动后端）
-    ├── chat.rs      欢迎页、会话转录（含用户图片与工具图片预览）、工具卡片、输入框（图片附件 / 思考强度 / 上下文窗口下拉菜单 / 圆形上下文进度环与构成浮层 / 上下文预算滑杆）、指令与技能补全、目标横幅、压缩摘要卡片、队列面板
+    ├── app.rs       OnezApp、初始化与 daemon 连接
+    ├── app/         会话、模型、工作区、工作模式、发送与分叉、指令、事件、图片、界面状态和窗口布局
+    ├── chat.rs      聊天页面布局、欢迎页与会话标题
+    ├── chat/        对话记录、工具卡片、附件与输入框、模型与预算控件、指令补全、模式菜单及队列面板
     ├── sidebar.rs   三档任务预设按钮、紧凑导航块、按空间 / 时间 / 标签会话列表（标签纯色圆点、吸顶分组标题）
-    ├── views.rs     技能页、记忆页、设置页、技能/服务商/删除确认弹窗
-    ├── inspector.rs 右侧「概览 / 变更 / 轨迹 / 配置」面板（可拖动分隔线调宽；紧凑变更列表与内联 Diff 预览、回滚、过程产物过滤、按轮次折叠的轨迹时间线、配置与可折叠系统提示词）
+    ├── views.rs / views/           设置导航、技能、记忆、偏好、服务商、MCP 与确认弹窗
+    ├── inspector.rs / inspector/   右侧面板、变更收集、内联 Diff、回滚、轨迹、配置、图片与编辑器
     ├── markdown_view.rs  Markdown → CPUI 组件
     └── theme.rs / widgets.rs  暖色浅/深主题、界面/对话/代码字体栈与通用小部件（代码与行内代码统一使用 JetBrains Mono / Maple Mono NF CN / Cascadia / Consolas 等宽字体栈）
 ```
@@ -226,8 +246,9 @@ onez-desktop（OnezApp）或 1z-cli
              ├─ 每轮从磁盘重载模型配置
              ├─ AgentService (onez-core, Tokio 后台线程)
              │    ├─ rpi_runtime::RuntimeConfig::resolve  → ResolvedModel(provider, model, thinking)
-             │    ├─ 每轮重新加载提示词模板 / skills / memory / 项目指令 → build_system_prompt_with_template
-             │    ├─ 组装工具：rpi-tools(read 接入 InlineImageProcessor 读取图片 / write / edit) + fastsh（Windows 且已安装，否则 bash/powershell）+ memory_read / memory_write / memory_delete / memory_list
+             │    ├─ 每轮按工作模式重新加载提示词模板 / skills / memory / 项目指令 → assemble_system_prompt_with
+             │    ├─ 组装工具：非 PTC 模式为 rpi-tools(read 接入 InlineImageProcessor 读取图片 / write / edit) + fastsh（Windows 且已安装，否则 bash/powershell）+ web_search + memory_read / memory_write / memory_delete / memory_list，并连接 MCP；PTC 只给一个 shell 工具
+             │    ├─ PTC 模式在运行前创建工作区快照
              │    ├─ 按当前模型的上下文预算裁剪发送给模型的历史（保留摘要锚点与最近轮次；可见历史不变）
              │    └─ rpi_agent::AgentBuilder → Agent::prompt_message(UserMessage：文本 + 图片 Blocks) → 流式 AssistantMessageEvent
              └─ 会话协调线程：把 MessageEnd / TurnSettled / RunFinished 增量写入 sessions.db（新消息只追加 payload 与映射，不重写历史）
@@ -237,23 +258,28 @@ onez-desktop（OnezApp）或 1z-cli
 
 - **独立后台进程**：运行、队列和对话落盘全部在 `1z-daemon` 内完成。前端关闭/重建后，daemon 中的 run 继续执行；重开前端时通过 `Subscribe` 获取 `DaemonSnapshot`（运行中的 streaming 回复、工具状态、队列与活跃会话的最新记录）。`~/.1z/daemon.json` 保存端口与 token，供多个前端/CLI 复用同一 daemon；单实例锁防止重复启动。「设置 → 后台服务」显示守护进程状态（PID / 端口）并提供「重启后台服务」按钮：确认后等待旧进程优雅退出，拉起新的 `1z-daemon` 并自动重新连接、恢复已保存的会话与运行快照（重启会中断正在运行的任务）。
 - **追加 / Steer**：`AgentService::queue_message` 把文本放入运行句柄的队列；当前 turn settle 后，运行循环自动取出作为下一轮 `prompt`。`AgentService::steer_queued` 则从队列取出该消息并调用 `Agent::steer`，由 pi-rust 的 steering 队列在下一次模型调用前注入当前回合（已由端到端测试验证消息进入同一 turn 的下一请求上下文）。通过 `Agent::abort()` + 新的运行循环实现可控的「停止 / 中断并发送」语义，并对「尚未开始」「构建中」「流式中」三种时序做了处理。
-- **中断并发送**：设置 `interrupt_with` 并调用 `Agent::abort()`；`prompt` 返回后优先处理替换文本、丢弃队列并开启新 turn；被中止的 assistant 消息以 `StopReason::Aborted` 写入历史。
+- **中断并发送** 由 `agent/queue.rs` 的 `QueueState` 管理。直接发送替换文本会清空队列，包括等待当前轮中止时追加的消息。从队列选中一条消息中断时，其他消息和编辑位置会保留。已经开始的回复被中止后，以 `StopReason::Aborted` 写入历史。下一次请求只发送成对的工具调用和结果，旧会话遇到工具配对错误也可在原会话继续。
 - **Fork**：daemon 的 `ForkSession` RPC 由 `SessionStore::fork_before_user` / `fork_at_assistant` / `fork_edited_user` 在 SQLite 中复制 `session_messages` 映射引用并共享消息 payload（不复制历史正文），生成新 id、`parent_id` 指向源会话；前端切换会话后直接以这段历史启动新运行。
-- **斜杠指令**：`SetSessionGoal` RPC 持久化 `Session.goal` 并更新运行中句柄，`run_loop` 每轮重新读取目标组装系统提示词；运行正常结束且目标仍是本轮注入的那一个时，`run_loop` 在 `RunFinished` 之前发出 `SessionGoalCleared`，daemon 协调线程据此清空 `Session.goal` 并落盘、广播给订阅端（中止或出错的运行不清理）；`CompactSession` RPC 在 `AgentService` 后台任务中调用当前模型生成摘要，通过 `Compacted` 事件让协调线程把摘要标记追加到会话记录并广播给订阅端。Agent 的 `convert_to_llm`（`compact::project_to_provider`）只投影最近一次 `compactionSummary` 及其之后的消息，因此可见历史保留、模型上下文已压缩，下一轮请求直接基于摘要继续。
+- **斜杠指令**：`SetSessionGoal` RPC 持久化 `Session.goal` 并更新运行中句柄；`run_loop` 在本轮正常结束、目标仍是本轮注入的那一个时，在 `RunFinished` 之前发出 `SessionGoalCleared`，daemon 协调线程据此清空 `Session.goal` 并落盘、广播给订阅端（中止或出错的运行不清理）；`CompactSession` RPC 在 `AgentService` 后台任务中调用当前模型生成摘要，通过 `Compacted` 事件让协调线程把摘要标记追加到会话记录并广播给订阅端。Agent 的 `convert_to_llm`（`compact::project_to_provider`）按最新的 `compactionSummary` 投影摘要、标记保留的原始轮次和新消息。SQLite 仍只追加一条摘要标记，保留的问答复用已有消息。
 - **上下文预算**：`Session.model_config.context_window_by_model` 保存每个会话内各模型（`provider/model`）选择的上下文预算（未打开会话时为全局 `AppConfig.context_window_by_model`），`effective_context_window` 按 `[32K, 模型配置窗口]` 封顶，`context_window_presets` 生成如 1M → 300K / 600K / 1M 的档位；前端工具栏滑杆与设置页共用 `SessionModelConfig::set_context_window` 并通过 `SetSessionModelConfig` RPC 写入会话记录（`sessions.model_config`），运行中的 daemon 也会收到同一份会话配置供下一轮使用。`run_loop` 每轮以会话的模型配置覆盖全局配置后再解析模型，并用 `estimate_static_overhead_tokens` 估算系统提示词 / 工具定义，再调用 `compact::fit_messages_to_budget` 从模型请求中丢弃最早的完整轮次以适配预算；Agent 只运行裁剪后的历史，本轮新增消息再拼回完整可见历史，因此会话文件、界面与轨迹统计均不丢消息。该机制完全在客户端完成，不依赖模型 API 提供上下文参数，也不改变模型计费。
 - **图片输入与读取**：桌面端把选择 / 粘贴 / 拖入的图片经 `onez_core::image::image_content_from_bytes`（复用 `rpi-tools` 的 `prepare_inline_image` 归一化与限制）转成 `ImageContent`，发送时由 `DaemonClient::start_run` 的 `images` 字段随 `StartRun` 传到 daemon；`run_loop` 用 `rpi_agent::Agent::prompt_message` 发送含 `Content::Image` 的 `UserContent::Blocks`，会话协调线程在 `MessageEnd(User)` 时原样落盘，前端在用户气泡中解码 `preview_png` 并缓存缩略图 `Bitmap`。`read` 工具配置 `ReadToolOptions.image_processor = InlineImageProcessor`，工具结果的图片块随 pi-rust 请求发给模型（模型定义需包含 `image` 输入模态），展开后的工具行同样渲染图片预览。服务商表单的「图片」勾选对应 `ModelDefinition.input = ["text", "image"]`。
 
 ## 开发与测试
 
+使用编码智能体接手项目时，先读 [AGENTS.md](AGENTS.md)。[接续开发指南](docs/development.md) 提供执行链路、并发规则、分模块测试命令和后续任务的验收条件。
+
+同一会话的写请求和后台事件由 `daemon/lifecycle.rs` 协调。若会话正在运行，另一个客户端的启动请求会在修改配置或截断历史前被拒绝。删除运行中的会话会中止任务并清除快照，订阅者仍会收到结束通知。
+
 ```bash
-cargo test --workspace          # 136 个测试：核心逻辑 + 状态 + 真实交互(cpui-test) + 离屏渲染 + daemon IPC
+cargo test --locked --workspace # 核心逻辑、工作模式、交互、离屏渲染和 daemon IPC。联网搜索测试默认忽略
 cargo clippy --workspace --all-targets
 cargo run -p onez-desktop --example screenshots -- target/screenshots   # 离屏渲染全部页面到 PNG
 ```
 
 测试覆盖要点：
 
-- `onez-core`：`onez-core` 全部单元测试（含 `/goal`、`/compact` 指令解析、摘要提示词与投影、会话目标注入提示词、保留可见历史的同时仅向模型投影最近摘要及之后的上下文、压缩后上下文估算（CJK 感知且计入系统提示词 / 工具开销）、按模型上下文预算档位与封顶持久化、按会话模型配置隔离与持久化（模型 / 思考强度 / 上下文预算）、按预算裁剪模型请求且保留摘要锚点与最近轮次、图片附件归一化 / 预览 PNG / 带图片用户消息 Blocks、服务商表单「图片」勾选持久化为 `input: ["text","image"]`、技能文件夹目录链接（单技能 / 多技能父目录、重复链接、冲突拒绝、编辑写回源文件、读取源文件更新、删除仅移除链接）），以及基于 pi-rust `faux` 提供者的端到端运行服务测试——正常对话、运行中追加不中断、Steer 追加进当前轮、编辑队列消息期间暂缓自动发送、`interrupt_queued` 中断并保留其余队列、`interrupt_and_send` 中止并替换、`abort` 停止并清队列、解析失败上报 `RunFailed`、上下文预算裁剪模型请求时可见历史仍完整保留、提示词图片与 `read` 工具读取图片后的图片附件均进入模型上下文、`/compact` 生成摘要消息且运行中拒绝压缩；会话自己的模型配置在运行时覆盖全局配置；daemon 协议往返、客户端全部断开后后台跑完并落盘（含 `StartRun` 携带图片落盘）、运行中重连拿到 live snapshot、外部 `1z-daemon` 进程重启（`1z-daemon/tests/restart.rs`：新 PID / 新端口、旧进程退出）；CodeBuddy MCP 配置复用（路径优先级、JSONC 解析、`disabled`、未知传输标记）及 stdio / Streamable HTTP / 旧版 SSE 三种传输的握手、`tools/list`、`tools/call`（含自定义 headers、会话头与 SSE 响应）与运行中按会话禁用（需本机 Python 启动假 MCP 服务，缺失时跳过）；`fastsh` 工具测试（本机安装 fastsh 时执行）覆盖内置命令与工作目录、非零退出码、超时与取消。
+- `onez-core`：`onez-core` 全部单元测试（含 `/goal`、`/compact` 指令解析、摘要提示词与投影、会话目标注入提示词、保留可见历史的同时仅向模型投影最近摘要及之后的上下文、压缩后上下文估算（CJK 感知且计入系统提示词 / 工具开销）、按模型上下文预算档位与封顶持久化、按会话模型配置隔离与持久化（模型 / 思考强度 / 上下文预算）、按预算裁剪模型请求且保留摘要锚点与最近轮次、图片附件归一化 / 预览 PNG / 带图片用户消息 Blocks、服务商表单「图片」勾选持久化为 `input: ["text","image"]`、技能文件夹目录链接（单技能 / 多技能父目录、重复链接、冲突拒绝、编辑写回源文件、读取源文件更新、删除仅移除链接）），以及基于 pi-rust `faux` 提供者的端到端运行服务测试——正常对话、运行中追加不中断、Steer 追加进当前轮、编辑队列消息期间暂缓自动发送、`interrupt_queued` 中断并保留其余队列、`interrupt_and_send` 中止并替换、`abort` 停止并清队列、解析失败上报 `RunFailed`、上下文预算裁剪模型请求时可见历史仍完整保留、提示词图片与 `read` 工具读取图片后的图片附件均进入模型上下文、`/compact` 生成摘要消息且运行中拒绝压缩；会话自己的模型配置在运行时覆盖全局配置；daemon 协议往返、客户端全部断开后后台跑完并落盘（含 `StartRun` 携带图片落盘）、运行中重连拿到 live snapshot、外部 `1z-daemon` 进程重启（`onez-daemon/tests/restart.rs`：新 PID / 新端口、旧进程退出）；CodeBuddy MCP 配置复用（路径优先级、JSONC 解析、`disabled`、未知传输标记）及 stdio / Streamable HTTP / 旧版 SSE 三种传输的握手、`tools/list`、`tools/call`（含自定义 headers、会话头与 SSE 响应）与运行中按会话禁用（需本机 Python 启动假 MCP 服务，缺失时跳过）；`fastsh` 工具测试（本机安装 fastsh 时执行）覆盖内置命令与工作目录、非零退出码、超时与取消。
+- 工作模式：模式 ID 与序列化、对话开始后锁定规则、职责文件优先于设置、`ModeState` 紧凑序列化（`onez-core/src/mode.rs`）；三种模式的提示词组装与模板覆盖（`prompt.rs`）；影子仓库隔离、排除模式、回退还原与用户仓库不受影响（`checkpoint.rs`）；模式工具集与请求形状（`agent/tests/modes.rs`）；桌面端 `tests/modes.rs` 与 `tests/interaction.rs` 覆盖模式锁定、回退入口条件与设置页 / 配置面板 / PTC 变更 / 回退对话框的离屏渲染。
 - `onez-desktop/tests/state.rs`：启动恢复工作区与会话、技能优先级、记忆与指令、`/` 补全、Fork、模型选择与按模型思考强度持久化、按会话隔离模型配置（A 会话修改不影响 B 会话且重启恢复）、删除会话。
 - `onez-desktop/tests/interaction.rs`：通过 CPUI 测试台真实点击/输入——`Enter` 发送与 `Shift+Enter` 换行、`/` 补全接受并发送、用户消息「复制」「修改」与 AI 回复「分叉」、运行中「追加」「中断发送」「停止」按钮全流程（使用 `faux` 提供者的慢速流式脚本）、队列卡片的四个操作（追加进对话流、中断发送、原地修改保存、删除）、右侧会话级 MCP 开关持久化、设置页读取 CodeBuddy MCP 配置与「配置 MCP」入口、折叠过程与单行展开（含 `read` 工具图片预览）、模型思考强度菜单（只列模型声明档位）与上下文进度显示、输入框「上下文」滑杆调整按模型预算（进度百分比更新、持久化、选回上限清除覆盖）、「添加图片」打开图片选择框 / 附件缩略图与移除 / 纯图片发送并显示在转录与落盘 / 回显用户图片气泡、服务商弹窗勾选「图片」保存 `input` 含 `image`、技能页添加按钮弹出系统文件夹选择框（用户 / 项目作用域）、链接已有技能文件夹后显示「已链接」、源文件修改同步并仅移除链接、右侧「轨迹」标签页的汇总指标与逐轮查看（默认展开最新轮次、点击第 N 轮切换、展开消息行查看完整内容、切换到「事件」时间线查看模型响应与工具执行耗时）、被终止运行遗留的不完整会话在重启后自动修复为「已停止」并显示中断说明、设置页「后台服务」的重启确认与重新连接、`/goal` 设置/展示/清除目标、`/compact` 压缩后保留历史并追加摘要卡片、压缩后继续对话与二次压缩。
 - `onez-desktop/tests/render.rs`：最小窗口（980×640）、默认窗口（1600×820）深色与 1560×960 下所有页面、弹窗、带图片的用户消息与附件栏的离屏渲染冒烟测试。
@@ -264,8 +290,9 @@ cargo run -p onez-desktop --example screenshots -- target/screenshots   # 离屏
 - 图片输入支持粘贴截图、选择文件与拖入图片文件并随消息发送，也支持 `read` 工具读取图片文件；暂未实现 `@` 文件引用补全与语音输入。图片需要模型声明视觉输入能力（「设置 → 编辑服务商」勾选「图片」，即模型配置 `input` 包含 `image`），否则供应商可能忽略或拒绝图片内容。运行中暂不支持追加带图片的消息。
 - 工具调用自动执行，暂无逐次审批弹窗；上下文窗口与思考档位按各模型实际能力配置，上下文预算可在模型上限内按模型调整（最低 32K）。
 - 关闭前端不影响 daemon 中的运行，但 daemon 自身退出或崩溃时未完成的 turn 不会自动恢复（重启后保留已落盘的对话；未实现崩溃恢复；上下文阈值自动压缩已实现，见上文，摘要失败时回退为只裁剪最早的完整轮次）。
-- `/compact` 仍可手动触发（摘要请求与普通对话使用同一模型；自动压缩使用 `AUTO_COMPACTION_INSTRUCTIONS` 与 `auto` 元数据标记）；完成后历史消息仍保留在界面与持久化会话中并继续展示，只是不再进入后续模型上下文，后续再次压缩只总结最近一次摘要之后的生效上下文。
-- 多客户端并发操作同一会话的冲突策略较简单（daemon 串行处理写盘）；CLI 目前是最小可用版本（`run` / `chat` / `list` / `abort` / `stop` / `ping`；`chat` 为逐行交互，不支持流式增量渲染与图片输入）。
+- `/compact` 仍可手动触发（摘要请求与普通对话使用同一模型；自动压缩使用 `AUTO_COMPACTION_INSTRUCTIONS` 与 `auto` 元数据标记）；完成后历史消息继续保存在界面和会话中。再次压缩会结合上次摘要与已移出近期保留范围的消息，继续保留当前近期问答。
+- 多个会话可以修改同一工作区。回退会还原整个快照覆盖范围内的差异，请留意其他会话或手工编辑的文件。
+- CLI 提供 `run` / `chat` / `list` / `abort` / `stop` / `ping`。`chat` 为逐行交互，不支持流式增量渲染与图片输入。
 - MCP 仅支持全局配置（复用 CodeBuddy 用户级 `mcp.json`，不读取项目级 `.mcp.json`，也不支持 OAuth 授权流程）。
 - 未加载 `rpi-extensions` 的 `cdylib` 插件与远程模式。
 - 自动化（定时任务）尚未实现。

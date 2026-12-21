@@ -167,6 +167,8 @@ pub async fn generate_title(
     binding: &RunBinding,
     template: &str,
     prompt: &str,
+    session_id: &str,
+    request_id: &str,
 ) -> Result<String, String> {
     let rendered = build_rename_prompt(template, prompt);
     let context = Context {
@@ -177,11 +179,17 @@ pub async fn generate_title(
         ))],
         tools: Vec::new(),
     };
-    let options = SimpleStreamOptions {
+    let mut options = SimpleStreamOptions {
         cache_retention: CacheRetention::None,
         max_retries: Some(1),
         ..SimpleStreamOptions::default()
     };
+    crate::request_trace::apply_request_headers(
+        &mut options,
+        session_id,
+        request_id,
+        &binding.model.id,
+    );
     let stream = binding
         .provider
         .stream_simple(&binding.model, &context, &options)
@@ -303,9 +311,15 @@ mod tests {
             model,
             thinking_level: rpi_ai::ThinkingLevel::Off,
         };
-        let title = generate_title(&binding, "MARKER {{prompt}}", "login is broken")
-            .await
-            .unwrap();
+let title = generate_title(
+            &binding,
+            "MARKER {{prompt}}",
+            "login is broken",
+            "s-title-test",
+            "req-title-test",
+        )
+        .await
+        .unwrap();
         assert_eq!(title, "修复登录 bug");
         let prompts = seen.lock().unwrap();
         assert_eq!(prompts.len(), 1);

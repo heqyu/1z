@@ -32,6 +32,7 @@ similar = { version = "2", features = ["text"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 base64 = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
 
 [profile.dev]
 debug = "line-tables-only"

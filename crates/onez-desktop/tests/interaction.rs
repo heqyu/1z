@@ -333,10 +333,55 @@ fn goal_is_cleared_after_a_successful_run() {
 }
 
 #[test]
+fn mode_selector_locks_once_conversation_has_messages() {
+    use onez_core::WorkMode;
+
+    let (root, paths) = setup("mode-lock", false);
+    let script = FauxScript::new().with_text("DONE");
+    let app = app_with_faux(paths, script);
+    let mut harness = Harness::with(Setup::new().size(1280, 820), app);
+    harness.frame();
+
+    // Before the first message, the mode selector opens and switches modes freely.
+    assert!(!harness.app.mode_locked());
+    assert_eq!(harness.app.current_mode(), WorkMode::Collab);
+    harness.click(Role::Button, "人机协作");
+    harness.frame();
+    assert!(harness.find(Role::MenuItemCheckBox, "PTC").is_some());
+    let blank = harness
+        .find(Role::MenuItemCheckBox, "空白")
+        .expect("blank mode menu item");
+    harness.click_at(blank.center());
+    harness.frame();
+    assert_eq!(harness.app.current_mode(), WorkMode::Blank);
+
+    // Send a message; once the conversation starts, the mode selector locks like the workspace.
+    harness.click(Role::MultilineTextInput, "输入消息");
+    harness.type_text("hello");
+    harness.key(Key::Enter);
+    let id = harness.app.session.as_ref().unwrap().id.clone();
+    assert!(pump(&mut harness, Duration::from_secs(8), |app| {
+        !app.is_running(&id) && last_assistant_text(app).contains("DONE")
+    }));
+    assert!(harness.app.mode_locked());
+    harness.click(Role::Button, "空白");
+    harness.frame();
+    assert!(
+        harness.find(Role::MenuItemCheckBox, "人机协作").is_none(),
+        "locked mode button must not open the dropdown menu"
+    );
+    assert_eq!(harness.app.current_mode(), WorkMode::Blank);
+    drop(harness);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn compact_command_replaces_context_with_summary_and_continues() {
     let (root, paths) = setup("compact-command", false);
     let script = FauxScript::new()
         .with_text("FIRST REPLY")
+        .with_text("SECOND REPLY")
+        .with_text("THIRD REPLY")
         .with_text("## 目标\n- 保留 README 路径的压缩摘要")
         .with_text("AFTER COMPACT REPLY")
         .with_text("## 目标\n- 第二次压缩摘要");
@@ -359,6 +404,17 @@ fn compact_command_replaces_context_with_summary_and_continues() {
         }),
         "first turn should finish"
     );
+    for (question, reply) in [
+        ("second question", "SECOND REPLY"),
+        ("third question", "THIRD REPLY"),
+    ] {
+        harness.click(Role::MultilineTextInput, "输入消息");
+        harness.type_text(question);
+        harness.key(Key::Enter);
+        assert!(pump(&mut harness, Duration::from_secs(8), |app| {
+            !app.is_running(&session_id) && last_assistant_text(app).contains(reply)
+        }));
+    }
 
     harness.click(Role::MultilineTextInput, "输入消息");
     harness.type_text("/compact 保留文件路径");
@@ -388,13 +444,28 @@ fn compact_command_replaces_context_with_summary_and_continues() {
         "compaction should append a summary marker while keeping the visible transcript"
     );
     let session = harness.app.session.as_ref().unwrap();
-    assert_eq!(session.messages.len(), 3);
+    assert_eq!(session.messages.len(), 7);
     let summary = onez_core::compact::compaction_summary_text(session.messages.last().unwrap());
     assert!(summary.contains("保留 README 路径的压缩摘要"), "{summary:?}");
     let saved = harness.app.store.load(&session_id).expect("persisted session");
-    assert_eq!(saved.messages.len(), 3);
-    assert!(onez_core::compact::is_compaction_summary(&saved.messages[2]));
-    assert_eq!(user_texts(&harness.app), vec!["first question"]);
+    assert_eq!(saved.messages.len(), 7);
+    assert!(onez_core::compact::is_compaction_summary(
+        &saved.messages[6]
+    ));
+    assert_eq!(
+        user_texts(&harness.app),
+        vec!["first question", "second question", "third question"]
+    );
+    assert_eq!(
+        onez_core::compact::active_context_messages(&saved.messages),
+        [
+            &saved.messages[6],
+            &saved.messages[2],
+            &saved.messages[3],
+            &saved.messages[4],
+            &saved.messages[5],
+        ]
+    );
     assert!(
         onez_core::trace::summarize_session(&saved, None).input_tokens > 0,
         "lifetime usage totals are still derived from the preserved history"
@@ -434,11 +505,16 @@ fn compact_command_replaces_context_with_summary_and_continues() {
         "the conversation should continue from the compacted summary"
     );
     let messages = &harness.app.session.as_ref().unwrap().messages;
-    assert_eq!(messages.len(), 5);
-    assert!(onez_core::compact::is_compaction_summary(&messages[2]));
+    assert_eq!(messages.len(), 9);
+    assert!(onez_core::compact::is_compaction_summary(&messages[6]));
     assert_eq!(
         user_texts(&harness.app),
-        vec!["first question", "continue after compact"]
+        vec![
+            "first question",
+            "second question",
+            "third question",
+            "continue after compact"
+        ]
     );
 
     // A later compaction summarizes only the active context and appends another marker; all
@@ -450,7 +526,7 @@ fn compact_command_replaces_context_with_summary_and_continues() {
         pump(&mut harness, Duration::from_secs(8), |app| {
             !app.compacting.contains(&session_id)
                 && app.session.as_ref().is_some_and(|session| {
-                    session.messages.len() == 6
+                    session.messages.len() == 10
                         && onez_core::compact::compaction_summary_text(session.messages.last().unwrap())
                             .contains("第二次压缩摘要")
                 })
@@ -458,15 +534,46 @@ fn compact_command_replaces_context_with_summary_and_continues() {
         "the second compaction should append another summary marker"
     );
     let session = harness.app.session.as_ref().unwrap();
-    assert_eq!(session.messages.len(), 6);
-    assert!(onez_core::compact::is_compaction_summary(&session.messages[2]));
-    assert!(onez_core::compact::is_compaction_summary(&session.messages[5]));
+    assert_eq!(session.messages.len(), 10);
+    assert!(onez_core::compact::is_compaction_summary(
+        &session.messages[6]
+    ));
+    assert!(onez_core::compact::is_compaction_summary(
+        &session.messages[9]
+    ));
     assert_eq!(
         user_texts(&harness.app),
-        vec!["first question", "continue after compact"]
+        vec![
+            "first question",
+            "second question",
+            "third question",
+            "continue after compact"
+        ]
     );
-    let projected = onez_core::compact::project_to_provider(session.messages.clone());
-    assert_eq!(projected.len(), 1, "only the latest summary reaches the model");
+    assert_eq!(
+        onez_core::compact::active_context_messages(&session.messages),
+        [
+            &session.messages[9],
+            &session.messages[4],
+            &session.messages[5],
+            &session.messages[7],
+            &session.messages[8],
+        ]
+    );
+    let fork = harness.app.store.fork_at_assistant(&session_id, 8).unwrap();
+    let fork = harness.app.store.load(&fork.id).unwrap();
+    assert_eq!(
+        onez_core::compact::active_context_messages(&fork.messages),
+        [
+            &session.messages[6],
+            &session.messages[2],
+            &session.messages[3],
+            &session.messages[4],
+            &session.messages[5],
+            &session.messages[7],
+            &session.messages[8],
+        ]
+    );
     let _ = fs::remove_dir_all(root);
 }
 
@@ -2168,9 +2275,20 @@ fn switching_to_a_smaller_context_triggers_auto_compaction_and_notifies() {
         AssistantMessage::empty(Api::OpenaiCompletions, "tokenlink", "hy4-flash", 2_000);
     answer.stop_reason = StopReason::Stop;
     answer.content = vec![Content::text("measured answer")];
+    let early_answer = AgentMessage::Assistant(Box::new(answer.clone()));
     // 290000 tokens is 27.7% of the 1M window but 94.4% of a 300K budget.
     answer.usage.total_tokens = 290_000;
     session.messages = vec![
+        AgentMessage::User(UserMessage::new(
+            UserContent::Text("older topic".into()),
+            100,
+        )),
+        early_answer.clone(),
+        AgentMessage::User(UserMessage::new(
+            UserContent::Text("prior question".into()),
+            500,
+        )),
+        early_answer,
         AgentMessage::User(UserMessage::new(
             UserContent::Text("big context".into()),
             1_000,
@@ -2234,7 +2352,12 @@ fn switching_to_a_smaller_context_triggers_auto_compaction_and_notifies() {
     );
     harness.frame();
     let session = harness.app.session.as_ref().unwrap();
-    assert_eq!(session.messages.len(), 3);
+    let messages = &session.messages;
+    assert_eq!(messages.len(), 7);
+    assert_eq!(
+        onez_core::compact::active_context_messages(messages),
+        [&messages[6], &messages[2], &messages[3], &messages[4], &messages[5]],
+    );
     let summary = onez_core::compact::compaction_summary_text(session.messages.last().unwrap());
     assert!(summary.contains("切换后触发的自动压缩摘要"), "{summary:?}");
     assert!(!harness.app.auto_compacting.contains(&session_id));

@@ -19,10 +19,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::UiEvent;
 use crate::config::{AppConfig, SessionModelConfig};
+use crate::mode::{ModeState, WorkMode};
 use crate::session::{Session, SessionSummary, SessionTrace};
 
 /// Bumped whenever the wire shape changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Loopback address/port and auth token used to reach a running daemon.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -93,6 +94,10 @@ pub enum Request {
         /// Model choices this session uses for the run (authoritative over global config).
         #[serde(default)]
         model_config: SessionModelConfig,
+        /// Work mode to run in. Applied when the session has no messages yet (or matches its
+        /// current mode); `None` keeps the session's mode.
+        #[serde(default)]
+        mode: Option<WorkMode>,
     },
     QueueMessage {
         session_id: String,
@@ -158,7 +163,7 @@ pub enum Request {
         message_index: usize,
         kind: ForkKind,
     },
-    /// Sets the solid-color tag ids of a session (see [`SESSION_TAGS`]).
+    /// Sets the solid-color tag ids of a session (see [`crate::session::SESSION_TAGS`]).
     SetSessionTags {
         session_id: String,
         tags: Vec<String>,
@@ -171,6 +176,19 @@ pub enum Request {
         session_id: String,
         workspace: PathBuf,
         goal: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<WorkMode>,
+    },
+    /// Sets the work mode of an idle empty session, creating the session when needed. Once a
+    /// session has messages, switching to a different mode is rejected.
+    SetSessionMode {
+        session_id: String,
+        workspace: PathBuf,
+        mode: WorkMode,
+    },
+    /// Restores the workspace of an idle PTC session to its pre-run checkpoint.
+    RollbackCheckpoint {
+        session_id: String,
     },
     CompactSession {
         session_id: String,
@@ -446,6 +464,10 @@ pub enum UiEventWire {
         session_id: String,
         goal: String,
     },
+    ModeStateChanged {
+        session_id: String,
+        state: ModeState,
+    },
     RunFailed {
         session_id: String,
         error: String,
@@ -527,6 +549,12 @@ impl UiEventWire {
                 Some(UiEventWire::SessionGoalCleared {
                     session_id: session_id.clone(),
                     goal: goal.clone(),
+                })
+            }
+            UiEvent::ModeStateChanged { session_id, state } => {
+                Some(UiEventWire::ModeStateChanged {
+                    session_id: session_id.clone(),
+                    state: state.clone(),
                 })
             }
             UiEvent::RunFailed { session_id, error } => Some(UiEventWire::RunFailed {
@@ -627,6 +655,9 @@ impl UiEventWire {
             },
             UiEventWire::SessionGoalCleared { session_id, goal } => {
                 UiEvent::SessionGoalCleared { session_id, goal }
+            }
+            UiEventWire::ModeStateChanged { session_id, state } => {
+                UiEvent::ModeStateChanged { session_id, state }
             }
             UiEventWire::RunFailed { session_id, error } => UiEvent::RunFailed { session_id, error },
             UiEventWire::QueueChanged {

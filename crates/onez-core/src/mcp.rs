@@ -1764,6 +1764,8 @@ server.serve_forever()
                 model_config: Default::default(),
                 disabled_mcps: disabled,
                 disabled_skills: Vec::new(),
+                mode: Default::default(),
+                mode_state: Default::default(),
             })
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);

@@ -156,6 +156,7 @@ fn setup(tag: &str) -> (PathBuf, AppPaths, PathBuf) {
                 tool_ms: 800,
                 first_reply_ms: Some(2_400),
                 first_token_ms: Some(600),
+                mode: None,
                 events: vec![
                     onez_core::session::TraceEvent::Model {
                         at_ms: 1_600,
@@ -183,6 +184,7 @@ fn setup(tag: &str) -> (PathBuf, AppPaths, PathBuf) {
                 tool_ms: 0,
                 first_reply_ms: Some(1_800),
                 first_token_ms: Some(500),
+                mode: None,
                 events: vec![onez_core::session::TraceEvent::Model {
                     at_ms: 1_800,
                     elapsed_ms: 1_800,
