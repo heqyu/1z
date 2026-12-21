@@ -35,6 +35,9 @@ pub struct TranscriptTotals {
     pub output_tokens: u64,
     pub tool_calls: u64,
     pub tool_failures: u64,
+    pub subagent_model_calls: u64,
+    pub subagent_output_tokens: u64,
+    pub subagent_model_ms: u64,
 }
 
 /// One user turn split from the transcript, enriched with recorded timing metrics.
@@ -115,6 +118,24 @@ pub fn transcript_totals(messages: &[AgentMessage]) -> TranscriptTotals {
                 if result.is_error {
                     totals.tool_failures += 1;
                 }
+                if let Some(usage) = &result.usage {
+                    let input = (usage.input + usage.cache_read + usage.cache_write).max(0) as u64;
+                    let output = usage.output.max(0) as u64;
+                    totals.input_tokens = totals.input_tokens.saturating_add(input);
+                    totals.output_tokens = totals.output_tokens.saturating_add(output);
+                    totals.subagent_output_tokens =
+                        totals.subagent_output_tokens.saturating_add(output);
+                }
+                if let Some(details) = &result.details {
+                    if let Some(calls) = details.get("model_calls").and_then(|v| v.as_u64()) {
+                        totals.subagent_model_calls =
+                            totals.subagent_model_calls.saturating_add(calls);
+                    }
+                    if let Some(model_ms) = details.get("model_ms").and_then(|v| v.as_u64()) {
+                        totals.subagent_model_ms =
+                            totals.subagent_model_ms.saturating_add(model_ms);
+                    }
+                }
             }
             AgentMessage::Custom(_) => {}
         }
@@ -136,12 +157,13 @@ pub fn summarize_session(session: &Session, now_ms: Option<i64>) -> TraceSummary
     let total_ms = total_turn_duration(session, now_ms);
     let trace = &session.trace;
     let totals = transcript_totals(&session.messages);
-    // Every assistant message is one model response.
+    // Every assistant message is one model response; delegated subagent calls add their own.
     let model_calls = session
         .messages
         .iter()
         .filter(|message| matches!(message, AgentMessage::Assistant(_)))
-        .count() as u64;
+        .count() as u64
+        + totals.subagent_model_calls;
     let tool_calls = totals
         .tool_calls
         .saturating_add(trace.compacted_tool_calls);
@@ -173,7 +195,10 @@ pub fn summarize_session(session: &Session, now_ms: Option<i64>) -> TraceSummary
         None
     };
     let avg_output_tps = if recorded && trace.model_ms > 0 {
-        Some(output_tokens as f64 / (trace.model_ms as f64 / 1000.0))
+        // Subagent output tokens are included in `output_tokens` but their model time falls under
+        // `trace.tool_ms`, so divide only the main conversation's output by main model time.
+        let main_output_tokens = output_tokens.saturating_sub(totals.subagent_output_tokens);
+        Some(main_output_tokens as f64 / (trace.model_ms as f64 / 1000.0))
     } else {
         None
     };
@@ -247,6 +272,11 @@ pub fn summarize_turns(session: &Session, now_ms: Option<i64>) -> Vec<TurnSummar
                         last_ts = last_ts.max(result.timestamp);
                         if result.is_error {
                             tool_failures += 1;
+                        }
+                        if let Some(usage) = &result.usage {
+                            input_tokens +=
+                                (usage.input + usage.cache_read + usage.cache_write).max(0) as u64;
+                            output_tokens += usage.output.max(0) as u64;
                         }
                     }
                     AgentMessage::Custom(custom) => last_ts = last_ts.max(custom.timestamp),
@@ -637,6 +667,57 @@ mod tests {
         assert_eq!(summary.tool_calls, 2);
         assert_eq!(summary.tool_failures, 1);
         assert_eq!(summary.turns, 3);
+    }
+
+    #[test]
+    fn subagent_tool_usage_counts_toward_totals_without_inflating_output_rate() {
+        let mut session = Session::new(std::path::Path::new("/ws"));
+        session.created_at = 1_000;
+        session.updated_at = 4_000;
+        session.messages = vec![
+            AgentMessage::User(UserMessage::new(UserContent::Text("q".into()), 1_000)),
+            assistant_at(2_000, 100, 40, true),
+            AgentMessage::ToolResult(Box::new(ToolResultMessage {
+                role: ToolResultRole,
+                tool_call_id: "call-1".into(),
+                tool_name: "subagent".into(),
+                content: vec![Content::text("child report")],
+                details: Some(serde_json::json!({"model_calls": 3, "model_ms": 900})),
+                usage: Some(Usage {
+                    input: 200,
+                    output: 100,
+                    cache_read: 50,
+                    cache_write: 10,
+                    total_tokens: 360,
+                    ..Usage::zero()
+                }),
+                added_tool_names: Vec::new(),
+                is_error: false,
+                timestamp: 3_000,
+            })),
+        ];
+        session.trace = SessionTrace {
+            recorded: true,
+            turns: 1,
+            model_ms: 1_000,
+            tool_ms: 2_000,
+            ..SessionTrace::default()
+        };
+        let totals = transcript_totals(&session.messages);
+        assert_eq!(totals.subagent_model_calls, 3);
+        assert_eq!(totals.subagent_model_ms, 900);
+        assert_eq!(totals.subagent_output_tokens, 100);
+        let summary = summarize_session(&session, None);
+        assert_eq!(summary.input_tokens, 360);
+        assert_eq!(summary.output_tokens, 140);
+        assert_eq!(summary.model_calls, 4);
+        // Only the main assistant's 40 output tokens are divided by the main 1s model time.
+        assert_eq!(summary.avg_output_tps, Some(40.0));
+        let turns = summarize_turns(&session, None);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].input_tokens, 360);
+        assert_eq!(turns[0].output_tokens, 140);
+        assert_eq!(turns[0].tool_calls, 1);
     }
 
     #[test]

@@ -181,7 +181,7 @@ pub struct CompactionRequest {
 }
 
 type Notify = Arc<dyn Fn(UiEvent) + Send + Sync>;
-type Resolver = Arc<dyn Fn(&AppConfig) -> Result<RunBinding, String> + Send + Sync>;
+pub type Resolver = Arc<dyn Fn(&AppConfig) -> Result<RunBinding, String> + Send + Sync>;
 
 /// The provider, model and thinking level a run executes against.
 #[derive(Clone)]

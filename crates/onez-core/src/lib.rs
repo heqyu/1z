@@ -34,6 +34,7 @@ pub mod prompt;
 pub mod request_trace;
 pub mod session;
 pub mod skills;
+pub mod subagent;
 pub mod title;
 pub mod todo;
 pub mod tools;

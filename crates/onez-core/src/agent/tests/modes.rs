@@ -41,15 +41,29 @@ fn ptc_exposes_one_shell_tool_and_no_mcp_section() {
         vec![ptc_shell_tool_name()]
     );
     assert_eq!(active_tool_names_for(WorkMode::Collab), active_tool_names());
-    assert_eq!(active_tool_names_for(WorkMode::Blank), active_tool_names());
+    assert!(active_tool_names_for(WorkMode::Collab).contains(&"subagent"));
+    assert!(!active_tool_names_for(WorkMode::Blank).contains(&"subagent"));
+    assert!(!active_tool_names_for(WorkMode::Ptc).contains(&"subagent"));
+    let collab_without_subagent: Vec<&str> = active_tool_names_for(WorkMode::Collab)
+        .into_iter()
+        .filter(|name| *name != "subagent")
+        .collect();
+    assert_eq!(active_tool_names_for(WorkMode::Blank), collab_without_subagent);
 
     let (paths, workspace) = temp_workspace("ptc-tools");
     let notify: Notify = Arc::new(|_| {});
-    let tools = build_tools(&paths, &workspace, &notify, "s-ptc", WorkMode::Ptc);
+    let tools = build_tools(&paths, &workspace, &notify, "s-ptc", WorkMode::Ptc, None);
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].schema().name, ptc_shell_tool_name());
-    let collab_tools = build_tools(&paths, &workspace, &notify, "s-collab", WorkMode::Collab);
+    let collab_tools = build_tools(&paths, &workspace, &notify, "s-collab", WorkMode::Collab, None);
     assert!(collab_tools.len() > 1);
+    assert!(collab_tools
+        .iter()
+        .any(|tool| tool.schema().name == "subagent"));
+    let blank_tools = build_tools(&paths, &workspace, &notify, "s-blank", WorkMode::Blank, None);
+    assert!(!blank_tools
+        .iter()
+        .any(|tool| tool.schema().name == "subagent"));
 
     let servers = vec!["docs".to_string()];
     let ptc_prompt = assemble_system_prompt_with(
@@ -138,12 +152,25 @@ fn request_shape(mode: WorkMode, tag: &str) -> (Option<String>, Vec<String>, Opt
 fn blank_request_has_no_system_message_and_keeps_the_tools() {
     let (system, tools, state) = request_shape(WorkMode::Blank, "s-blank-request");
     assert_eq!(system, None);
-    let expected: Vec<String> = active_tool_names()
+    let expected: Vec<String> = active_tool_names_for(WorkMode::Blank)
         .iter()
         .map(|name| name.to_string())
         .collect();
     assert_eq!(tools, expected);
     assert_eq!(state, None);
+}
+
+#[test]
+fn builtin_tool_schema_tokens_include_subagent_only_in_collab() {
+    let (paths, workspace) = temp_workspace("schema-tokens");
+    let collab = builtin_tool_schema_tokens_for(&paths, &workspace, WorkMode::Collab);
+    let blank = builtin_tool_schema_tokens_for(&paths, &workspace, WorkMode::Blank);
+    assert!(blank > 0);
+    assert!(
+        collab > blank,
+        "collab should include the subagent schema: collab={collab}, blank={blank}"
+    );
+    let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
 
 #[test]

@@ -90,7 +90,8 @@ impl OnezApp {
                             code_panel(ui, &args, 24, false);
                         }
                         if has_output {
-                            let text = util::truncate_chars(output.trim(), 3600);
+                            let max_chars = if call.name == "subagent" { 8000 } else { 3600 };
+                            let text = util::truncate_chars(output.trim(), max_chars);
                             if !text.is_empty() {
                                 code_panel(ui, &text, 36, status == ToolStatus::Error);
                             }

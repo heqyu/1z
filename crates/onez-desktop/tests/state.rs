@@ -561,3 +561,38 @@ fn git_branch_reads_refs_and_short_hashes() {
     assert!(onez_desktop::app::git_branch(&ws).is_none());
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn subagent_tool_labels_icons_and_summaries() {
+    use cpui::IconName;
+    use onez_desktop::app::{tool_icon, tool_label, tool_summary};
+
+    assert_eq!(tool_label("subagent"), "子智能体");
+    assert_eq!(tool_icon("subagent"), IconName::ListTree);
+    assert_eq!(
+        tool_summary(
+            "subagent",
+            &serde_json::json!({
+                "description": "查找构建流程",
+                "prompt": "explore crates"
+            })
+        ),
+        "[探索] 查找构建流程"
+    );
+    assert_eq!(
+        tool_summary(
+            "subagent",
+            &serde_json::json!({
+                "description": "审查当前改动",
+                "kind": "review",
+                "prompt": "review the diff"
+            })
+        ),
+        "[审查] 审查当前改动"
+    );
+    let prompt = "p".repeat(80);
+    assert_eq!(
+        tool_summary("subagent", &serde_json::json!({ "prompt": prompt })),
+        format!("[探索] {}…", "p".repeat(56))
+    );
+}

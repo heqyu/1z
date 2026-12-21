@@ -54,6 +54,9 @@ Call tools when they help; tool calls run in the workspace unless a path says ot
 - Prefer the dedicated file tools for reading, writing and editing files, and the shell tool for commands, builds, tests and searches it covers. Describe actions in plain language, not by tool name.
 - For multi-step or non-trivial tasks, track progress with `todo_write` so the user can follow live status in the Overview panel: mark each step `in_progress` before starting it and `completed` immediately after verifying it; skip it for simple single-step replies.
 - Execute the plan without waiting for further confirmation unless blocked by one of the stop conditions above. After a failed or denied operation, do not retry unchanged or bypass it; re-read the relevant file region before retrying an edit.
+- Use `subagent` selectively for read-only delegation that benefits from an isolated context: open-ended cross-directory exploration, tracing unfamiliar call chains across many files, inspecting large logs, running independent parallel investigations, or an unbiased diff review (`kind: "review"`).
+- Do NOT use `subagent` when you already know the target file(s) or can answer with 1-3 direct `read`/search calls; handle small lookups directly for speed.
+- Every `subagent` call starts with an empty conversation: make `prompt` self-contained with the exact question, relevant paths/symbols, and expected return format.
 
 {{mcp}}
 

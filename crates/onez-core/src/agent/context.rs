@@ -272,7 +272,7 @@ pub fn builtin_tool_schema_tokens_for(
     mode: WorkMode,
 ) -> u64 {
     let notify: Notify = Arc::new(|_| {});
-    let tools = build_tools(paths, workspace, &notify, "", mode);
+    let tools = build_tools(paths, workspace, &notify, "", mode, None);
     tools
         .iter()
         .filter_map(|tool| serde_json::to_string(tool.schema()).ok())

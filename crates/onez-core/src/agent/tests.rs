@@ -3,6 +3,7 @@
 mod context;
 mod modes;
 mod queue;
+mod subagent;
 mod titles;
 
 use super::runner::{is_stream_stall_error, STREAM_STALL_MAX_RETRIES};

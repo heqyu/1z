@@ -77,6 +77,11 @@ impl WorkMode {
         !matches!(self, WorkMode::Blank)
     }
 
+    /// Whether the read-only subagent tool is registered in this mode.
+    pub fn uses_subagent(self) -> bool {
+        self == WorkMode::Collab
+    }
+
     /// Whether a workspace snapshot is taken before the run touches anything.
     pub fn takes_checkpoint(self) -> bool {
         self == WorkMode::Ptc
@@ -159,6 +164,13 @@ mod tests {
         std::fs::write(workspace_role_file(&root), "  \n").unwrap();
         assert_eq!(resolve_role("客户端开发", &root).as_deref(), Some("客户端开发"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_collab_registers_the_subagent_tool() {
+        assert!(WorkMode::Collab.uses_subagent());
+        assert!(!WorkMode::Blank.uses_subagent());
+        assert!(!WorkMode::Ptc.uses_subagent());
     }
 
     #[test]

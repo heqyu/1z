@@ -603,6 +603,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "powershell" => "PowerShell",
         "web_search" => "联网搜索",
         "todo_write" => "任务清单",
+        "subagent" => "子智能体",
         "memory_read" => "读取记忆",
         "memory_write" => "写入记忆",
         "memory_delete" => "删除记忆",
@@ -642,6 +643,7 @@ pub fn tool_icon(name: &str) -> IconName {
         "bash" | "powershell" | "fastsh" => IconName::Terminal,
         "web_search" => IconName::Globe,
         "todo_write" => IconName::SquareCheck,
+        "subagent" => IconName::ListTree,
         "memory_read" | "memory_write" | "memory_delete" | "memory_list" => IconName::Lightbulb,
         _ => IconName::Wrench,
     }
@@ -649,6 +651,27 @@ pub fn tool_icon(name: &str) -> IconName {
 
 /// One-line summary of a tool call's arguments.
 pub fn tool_summary(name: &str, args: &serde_json::Value) -> String {
+    if name == "subagent" {
+        let kind = match args.get("kind").and_then(|value| value.as_str()) {
+            Some("review") => "审查",
+            _ => "探索",
+        };
+        let description = args
+            .get("description")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let detail = if description.is_empty() {
+            args.get("prompt")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .unwrap_or("")
+        } else {
+            description
+        };
+        let collapsed = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+        return format!("[{kind}] {}", util::truncate_chars(&collapsed, 56));
+    }
     // Tools that take a model-written `description` (shell tools and some MCP tools) meant for
     // the collapsed tool row show that purpose instead of the raw command or first argument.
     let description = args

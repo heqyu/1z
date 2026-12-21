@@ -99,6 +99,9 @@ pub fn active_tool_names_for(mode: WorkMode) -> Vec<&'static str> {
     names.push(MEMORY_WRITE_TOOL);
     names.push(MEMORY_DELETE_TOOL);
     names.push(MEMORY_LIST_TOOL);
+    if mode.uses_subagent() {
+        names.push(crate::subagent::SUBAGENT_TOOL);
+    }
     names
 }
 
@@ -126,6 +129,7 @@ pub(super) fn build_tools(
     notify: &Notify,
     session_id: &str,
     mode: WorkMode,
+    subagent_runtime: Option<crate::subagent::SubagentRuntime>,
 ) -> Vec<Arc<dyn AgentTool>> {
     let env = Arc::new(OsExecutionEnv::with_cwd(workspace.to_path_buf()));
     let env_dyn: Arc<dyn rpi_tools::ExecutionEnv> = env.clone();
@@ -185,5 +189,12 @@ pub(super) fn build_tools(
         AppPaths::project_memory_dir(workspace),
         move || notify_memory(UiEvent::MemoryChanged),
     ));
+    if mode.uses_subagent() {
+        let subagent = match subagent_runtime {
+            Some(runtime) => crate::subagent::SubagentTool::new(runtime),
+            None => crate::subagent::SubagentTool::schema_only(),
+        };
+        tools.push(Arc::new(subagent));
+    }
     tools
 }

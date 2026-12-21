@@ -3,6 +3,7 @@
 //! App data lives under an app home (`~/.1z`, or `1Z_HOME`):
 //! - `config.json` — app settings, provider definitions and credentials
 //! - `sessions.db` — SQLite database of conversations and messages
+//! - `subagent-runs.jsonl` — append-only log of read-only subagent turns, tool calls and outcomes
 //! - `memory/` — user-level memory (`MEMORY.md` index plus topic files)
 //! - `modes/` — user overrides of the per-mode system prompt templates
 //! - `checkpoints/` — shadow git repositories with workspace snapshots
@@ -79,6 +80,12 @@ impl AppPaths {
     /// User overrides of the per-mode system prompt templates (`<mode>.md`).
     pub fn mode_templates_dir(&self) -> PathBuf {
         self.home.join("modes")
+    }
+
+    /// Append-only JSONL log recording each subagent invocation's turns, tool calls, tokens
+    /// and outcome for long-term limit tuning (`~/.1z/subagent-runs.jsonl`).
+    pub fn subagent_runs_log(&self) -> PathBuf {
+        self.home.join("subagent-runs.jsonl")
     }
 
     /// CodeBuddy's shared user-level config directory (`~/.codebuddy`).

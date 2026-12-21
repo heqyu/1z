@@ -250,7 +250,29 @@ pub(super) async fn run_loop(
         };
         let system_prompt =
             assemble_system_prompt_with(&paths, &workspace, &model_label, &prompt_options);
-        let mut tools = build_tools(&paths, &workspace, &notify, &session_id, mode);
+        let model_key = format!("{}/{}", resolved.model.provider, resolved.model.id);
+        let budget = turn_config.context_window_budget(&model_key, resolved.model.context_window);
+        let subagent_runtime = mode.uses_subagent().then(|| crate::subagent::SubagentRuntime {
+            paths: paths.clone(),
+            workspace: workspace.clone(),
+            session_id: session_id.clone(),
+            turn_request_id: turn_request_id.clone(),
+            parent_binding: binding.clone(),
+            turn_config: turn_config.clone(),
+            resolver: resolver.clone(),
+            parent_budget: budget,
+            concurrency: Arc::new(tokio::sync::Semaphore::new(
+                crate::subagent::SUBAGENT_CONCURRENCY,
+            )),
+        });
+        let mut tools = build_tools(
+            &paths,
+            &workspace,
+            &notify,
+            &session_id,
+            mode,
+            subagent_runtime,
+        );
         if mode.uses_mcp() {
             tools.extend(
                 crate::mcp::connect_enabled_tools(&mcp_config, &disabled_mcps, Some(&workspace))
@@ -262,8 +284,6 @@ pub(super) async fn run_loop(
         // selected model's context-window budget. The LLM-boundary converter re-fits the request
         // before every model call, so mid-turn tool loops and steering stay inside the budget
         // too; the initial trim below only seeds the agent with what fits right now.
-        let model_key = format!("{}/{}", resolved.model.provider, resolved.model.id);
-        let budget = turn_config.context_window_budget(&model_key, resolved.model.context_window);
         let replay_thinking = rpi_ai::model::prior_reasoning_is_replayed(&resolved.model);
         let overhead = if budget > 0 {
             estimate_static_overhead_tokens_with(&paths, &workspace, &model_label, &prompt_options)
