@@ -16,13 +16,21 @@ use std::sync::Arc;
 /// Prompt sent automatically when a model stream stalls (SSE idle timeout) so the agent resumes
 /// the unfinished task as if the user had asked it to continue.
 pub const STREAM_STALL_CONTINUE_PROMPT: &str = "继续完成未完成的任务";
-/// Maximum consecutive auto-continues after a stalled stream before the run fails.
+/// Maximum consecutive auto-continues after a stalled or interrupted stream before the run fails.
 pub(super) const STREAM_STALL_MAX_RETRIES: u32 = 2;
+/// Maximum automatic provider retries for transient HTTP transport failures (dropped connect/TLS)
+/// and retryable status codes (408/409/429/5xx).
+pub(super) const PROVIDER_MAX_RETRIES: u32 = 3;
+/// Upper bound on server-requested `Retry-After` delays so interactive runs stay responsive.
+pub(super) const PROVIDER_MAX_RETRY_DELAY: std::time::Duration =
+    std::time::Duration::from_secs(15);
 
 /// True when a turn failed because the model stopped sending response bytes until the SSE idle
-/// watchdog fired (synthesized HTTP 408 `stream idle timeout`).
+/// watchdog fired (synthesized HTTP 408 `stream idle timeout`) or the SSE response body was
+/// interrupted mid-stream (`interrupted sse body`), so auto-continue recovery can resume.
 pub(super) fn is_stream_stall_error(error: &str) -> bool {
     error.to_ascii_lowercase().contains("stream idle timeout")
+        || rpi_ai::AiError::sse_body_retryability(error) == Some(true)
 }
 
 fn publish_mode_state(
@@ -350,6 +358,8 @@ pub(super) async fn run_loop(
         let stream_fn = rpi_agent::async_stream_fn(move |model, ctx, opts| {
             let provider = provider.clone();
             let mut opts = opts.clone();
+            opts.max_retries = opts.max_retries.or(Some(PROVIDER_MAX_RETRIES));
+            opts.max_retry_delay = opts.max_retry_delay.or(Some(PROVIDER_MAX_RETRY_DELAY));
             crate::request_trace::apply_request_headers(
                 &mut opts,
                 &trace_session_id,

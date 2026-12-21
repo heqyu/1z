@@ -439,3 +439,327 @@ fn stream_idle_timeout_stops_after_max_retries() {
         .any(|message| assistant_text(message).contains("SHOULD NOT RUN")));
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
+
+#[test]
+fn interrupted_sse_body_auto_sends_continue_prompt() {
+    let (paths, workspace) = temp_workspace("sse-interrupted-retry");
+    let mut interrupted =
+        rpi_ai::providers::faux::faux_assistant_message("Partial output", StopReason::Error);
+    interrupted.error_message = Some(
+        "sse error: interrupted sse body: error decoding response body: unexpected EOF".into(),
+    );
+    let script = FauxScript::new();
+    script.set_responses(vec![
+        rpi_ai::providers::faux::FauxStep::message(interrupted),
+        rpi_ai::providers::faux::FauxStep::text("RESUMED AFTER SSE DROP"),
+    ]);
+    let binding = faux_binding(script);
+    let (service, rx) = service_with(&paths, binding);
+    start(
+        &service,
+        &workspace,
+        "s-sse-drop",
+        "continue the work",
+        Vec::new(),
+    );
+    let events = wait_finished(&rx, Duration::from_secs(10), |_| {});
+    assert_eq!(
+        turn_texts(&events),
+        vec![
+            "continue the work".to_string(),
+            STREAM_STALL_CONTINUE_PROMPT.to_string()
+        ]
+    );
+    let (messages, aborted, error) = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            UiEvent::RunFinished {
+                messages,
+                aborted,
+                error,
+                ..
+            } => Some((messages.clone(), *aborted, error.clone())),
+            _ => None,
+        })
+        .expect("RunFinished should be emitted");
+    assert!(!aborted);
+    assert!(error.is_none(), "{error:?}");
+    assert!(assistant_text(messages.last().unwrap()).contains("RESUMED AFTER SSE DROP"));
+    assert!(!is_stream_stall_error(
+        "sse error: error reading sse body: invalid utf-8"
+    ));
+    let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+}
+
+/// Starts a minimal local HTTP server speaking `POST /v1/chat/completions`, passing the 1-based
+/// connection index and accepted `TcpStream` to `handler`.
+fn spawn_local_openai_server<F>(
+    expected_connections: usize,
+    handler: F,
+) -> (
+    std::net::SocketAddr,
+    Arc<std::sync::atomic::AtomicUsize>,
+    std::thread::JoinHandle<()>,
+)
+where
+    F: Fn(usize, std::net::TcpStream) + Send + 'static,
+{
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let attempts_bg = attempts.clone();
+    let handle = std::thread::spawn(move || {
+        for _ in 0..expected_connections {
+            let Ok((stream, _)) = listener.accept() else {
+                break;
+            };
+            let attempt = attempts_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            handler(attempt, stream);
+        }
+    });
+    (addr, attempts, handle)
+}
+
+fn drain_http_request(stream: &mut std::net::TcpStream) {
+    use std::io::Read;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut header_end = None;
+    let mut content_length = 0usize;
+    while let Ok(n) = stream.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if header_end.is_none() {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let end = pos + 4;
+                header_end = Some(end);
+                let headers = String::from_utf8_lossy(&buf[..end]);
+                for line in headers.lines() {
+                    if let Some((name, val)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            content_length = val.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(end) = header_end {
+            if buf.len() >= end + content_length {
+                break;
+            }
+        }
+    }
+}
+
+fn write_openai_sse_reply(stream: &mut std::net::TcpStream, content: &str) {
+    use std::io::Write;
+    let chunk = serde_json::json!({
+        "id": "chatcmpl-test",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "test-model",
+        "choices": [{
+            "index": 0,
+            "delta": { "role": "assistant", "content": content },
+            "finish_reason": null
+        }]
+    });
+    let done = serde_json::json!({
+        "id": "chatcmpl-test",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "test-model",
+        "choices": [{
+            "index": 0,
+            "delta": {},
+            "finish_reason": "stop"
+        }]
+    });
+    let body = format!("data: {chunk}\n\ndata: {done}\n\ndata: [DONE]\n\n");
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
+fn local_openai_binding(addr: std::net::SocketAddr) -> RunBinding {
+    let model = rpi_ai::model::Model::new(
+        "test-model",
+        "Test Model",
+        rpi_ai::types::Api::OpenaiCompletions,
+        "test-http",
+        format!("http://{addr}/v1"),
+    );
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback reqwest client");
+    let provider = Arc::new(
+        rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_auth(
+            "test-http",
+            http,
+            vec![model.clone()],
+        ),
+    );
+    RunBinding {
+        provider,
+        model,
+        thinking_level: rpi_ai::ThinkingLevel::Off,
+    }
+}
+
+fn prior_turn_history() -> Vec<AgentMessage> {
+    vec![
+        AgentMessage::User(UserMessage::new(UserContent::Text("prior".into()), 1)),
+        AgentMessage::Assistant(Box::new(rpi_ai::providers::faux::faux_assistant_message(
+            "ok",
+            StopReason::Stop,
+        ))),
+    ]
+}
+
+#[test]
+fn transient_http_transport_error_is_retried_automatically() {
+    let (paths, workspace) = temp_workspace("http-transport-retry");
+    let (addr, attempts, server) = spawn_local_openai_server(2, |attempt, mut stream| {
+        if attempt == 1 {
+            // Drop the connection before sending any HTTP response to produce a real
+            // reqwest transport error (`AiError::Http { status: None, .. }`).
+            drop(stream);
+            return;
+        }
+        drain_http_request(&mut stream);
+        write_openai_sse_reply(&mut stream, "RECOVERED AFTER TRANSPORT RETRY");
+    });
+    let (service, rx) = service_with(&paths, local_openai_binding(addr));
+    start(
+        &service,
+        &workspace,
+        "s-http-retry",
+        "retry please",
+        prior_turn_history(),
+    );
+    let events = wait_finished(&rx, Duration::from_secs(10), |_| {});
+    let (messages, aborted, error) = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            UiEvent::RunFinished {
+                messages,
+                aborted,
+                error,
+                ..
+            } => Some((messages.clone(), *aborted, error.clone())),
+            _ => None,
+        })
+        .expect("RunFinished should be emitted");
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(!aborted);
+    assert!(error.is_none(), "{error:?}");
+    assert!(assistant_text(messages.last().unwrap()).contains("RECOVERED AFTER TRANSPORT RETRY"));
+    let _ = server.join();
+    let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+}
+
+#[test]
+fn non_retryable_http_400_fails_immediately_without_retrying() {
+    use std::io::Write;
+    let (paths, workspace) = temp_workspace("http-400-no-retry");
+    let (addr, attempts, server) = spawn_local_openai_server(1, |_attempt, mut stream| {
+        drain_http_request(&mut stream);
+        let body = r#"{"error":{"message":"invalid parameter"}}"#;
+        let response = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    });
+    let (service, rx) = service_with(&paths, local_openai_binding(addr));
+    start(
+        &service,
+        &workspace,
+        "s-http-400",
+        "bad request",
+        prior_turn_history(),
+    );
+    let events = wait_finished(&rx, Duration::from_secs(10), |_| {});
+    let (aborted, error) = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            UiEvent::RunFinished { aborted, error, .. } => Some((*aborted, error.clone())),
+            _ => None,
+        })
+        .expect("RunFinished should be emitted");
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(!aborted);
+    assert!(
+        error.as_deref().is_some_and(|e| e.contains("400")),
+        "expected HTTP 400 error, got {error:?}"
+    );
+    let _ = server.join();
+    let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+}
+
+#[test]
+fn abort_interrupts_provider_retry_backoff_promptly() {
+    use std::io::Write;
+    let (paths, workspace) = temp_workspace("http-retry-abort");
+    let (first_done_tx, first_done_rx) = channel();
+    let (addr, attempts, _server) = spawn_local_openai_server(4, move |attempt, mut stream| {
+        drain_http_request(&mut stream);
+        let body = r#"{"error":{"message":"temporarily overloaded"}}"#;
+        let response = format!(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 10\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+        if attempt == 1 {
+            let _ = first_done_tx.send(());
+        }
+    });
+    let (service, rx) = service_with(&paths, local_openai_binding(addr));
+    start(
+        &service,
+        &workspace,
+        "s-http-abort",
+        "wait and abort",
+        prior_turn_history(),
+    );
+    first_done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first 503 attempt should reach server");
+    // Wait briefly so the provider enters the retry backoff sleep before aborting.
+    std::thread::sleep(Duration::from_millis(80));
+    let abort_started = Instant::now();
+    service.abort("s-http-abort").unwrap();
+    let events = wait_finished(&rx, Duration::from_secs(3), |_| {});
+    let elapsed = abort_started.elapsed();
+    let (aborted, error) = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            UiEvent::RunFinished { aborted, error, .. } => Some((*aborted, error.clone())),
+            _ => None,
+        })
+        .expect("RunFinished should be emitted");
+    assert!(aborted, "expected aborted run, error={error:?}");
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "abort should cancel retry backoff promptly, took {elapsed:?}"
+    );
+    let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+}
