@@ -64,6 +64,8 @@ pub struct OnezApp {
     /// Whether the Changes tab also lists filtered process artifacts.
     pub show_process_artifacts: bool,
     pub prompt_sections_expanded: HashSet<String>,
+    /// Whether the Overview task-progress card shows every todo item when there are more than 6.
+    pub todos_expanded: bool,
     /// File previewed in the inline diff viewer.
     pub changes_preview: Option<String>,
     /// Files restored by the rollback action; hidden from the changes list until new edits.
@@ -434,6 +436,7 @@ impl OnezApp {
             trace_turn_open: HashMap::new(),
             show_process_artifacts: false,
             prompt_sections_expanded: HashSet::new(),
+            todos_expanded: false,
             changes_preview: None,
             rolled_back_paths: HashSet::new(),
             changes_collapsed_turns: HashSet::new(),
@@ -598,6 +601,8 @@ pub fn tool_label(name: &str) -> &'static str {
         "edit" => "编辑文件",
         "bash" | "fastsh" => "终端",
         "powershell" => "PowerShell",
+        "web_search" => "联网搜索",
+        "todo_write" => "任务清单",
         "memory_read" => "读取记忆",
         "memory_write" => "写入记忆",
         "memory_delete" => "删除记忆",
@@ -635,6 +640,8 @@ pub fn tool_icon(name: &str) -> IconName {
         "write" => IconName::FilePlus,
         "edit" => IconName::Edit,
         "bash" | "powershell" | "fastsh" => IconName::Terminal,
+        "web_search" => IconName::Globe,
+        "todo_write" => IconName::SquareCheck,
         "memory_read" | "memory_write" | "memory_delete" | "memory_list" => IconName::Lightbulb,
         _ => IconName::Wrench,
     }
@@ -673,6 +680,14 @@ pub fn tool_summary(name: &str, args: &serde_json::Value) -> String {
             .and_then(|value| value.as_str())
             .unwrap_or("")
             .to_string(),
+        "web_search" => args
+            .get("query")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string(),
+        "todo_write" => onez_core::todo::parse_todo_args(args)
+            .map(|todos| onez_core::todo::format_todo_summary_zh(&todos))
+            .unwrap_or_default(),
         "memory_read" | "memory_write" | "memory_delete" | "memory_list" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("");
             let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");

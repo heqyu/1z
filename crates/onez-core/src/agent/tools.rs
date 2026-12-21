@@ -4,7 +4,9 @@ use super::{Notify, UiEvent};
 use crate::diff::SnapshotTool;
 use crate::mode::WorkMode;
 use crate::paths::AppPaths;
-use crate::tools::{MEMORY_DELETE_TOOL, MEMORY_LIST_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL};
+use crate::tools::{
+    MEMORY_DELETE_TOOL, MEMORY_LIST_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, TODO_WRITE_TOOL,
+};
 use rpi_agent::AgentTool;
 use rpi_tools::{
     create_bash_tool, create_edit_tool, create_read_tool, create_write_tool, ExecutionToolContext,
@@ -92,6 +94,7 @@ pub fn active_tool_names_for(mode: WorkMode) -> Vec<&'static str> {
     #[cfg(not(windows))]
     names.push("bash");
     names.push(crate::tools::WEB_SEARCH_TOOL);
+    names.push(TODO_WRITE_TOOL);
     names.push(MEMORY_READ_TOOL);
     names.push(MEMORY_WRITE_TOOL);
     names.push(MEMORY_DELETE_TOOL);
@@ -168,6 +171,14 @@ pub(super) fn build_tools(
     tools.push(create_bash_tool(&ctx, None));
     // Web search is always available: keyless Bing RSS by default, upgraded by env config.
     tools.push(Arc::new(crate::tools::WebSearchTool::new()));
+    let notify_todos = notify.clone();
+    let todo_session_id = session_id.to_string();
+    tools.push(Arc::new(crate::tools::TodoWriteTool::new(move |todos| {
+        notify_todos(UiEvent::TodosUpdated {
+            session_id: todo_session_id.clone(),
+            todos,
+        });
+    })));
     let notify_memory = notify.clone();
     tools.extend(crate::tools::memory_tools(
         paths.user_memory_dir(),

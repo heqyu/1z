@@ -12,7 +12,7 @@
 
 - 模式 ID 在会话、配置与协议中序列化为小写字符串。
 - 菜单顺序固定为：人机协作、PTC、空白（`WorkMode::MENU_ORDER`）。
-- “全部内置工具”指 `read`、`write`、`edit`、shell（Windows 有 fastsh 时为 `fastsh`，否则 `bash` + `powershell`；其他平台为 `bash`）、`web_search`、`memory_read` / `memory_write` / `memory_delete` / `memory_list`。
+- “全部内置工具”指 `read`、`write`、`edit`、shell（Windows 有 fastsh 时为 `fastsh`，否则 `bash` + `powershell`；其他平台为 `bash`）、`web_search`、`todo_write`、`memory_read` / `memory_write` / `memory_delete` / `memory_list`。
 - `blank` 保留完整工具集与 MCP，使它与 `collab` 的唯一差别是系统提示词。
 - 会话一旦开始对话（已有消息或正在运行），工作模式即锁定，与工作区行为一致（`can_switch_to` 仅允许 `self == target`）。
 - `blank` 不使用系统提示词（`uses_prompt` 为 false）；`ptc` 不连接 MCP（`uses_mcp` 为 false）；仅 `ptc` 在运行前打工作区快照（`takes_checkpoint` 为 true）。
@@ -70,7 +70,7 @@ PTC 没有记忆工具，记忆以磁盘上的 Markdown 文件呈现：段落说
 `agent::build_tools(..., mode)` 按模式返回工具：
 
 - `ptc`：只返回一个 shell 工具。Windows 上优先 `fastsh`（已安装时），否则 Git Bash 的 `bash`，都没有时为 `powershell`；非 Windows 为 `bash`。名称由 `ptc_shell_tool_name` 给出，与提示词、token 预估共用。
-- `collab` / `blank`：`read`、`write`、`edit`、shell、`web_search`、四个记忆工具；再连接已启用的 MCP 工具。
+- `collab` / `blank`：`read`、`write`、`edit`、shell、`web_search`、`todo_write`、四个记忆工具；再连接已启用的 MCP 工具。
 - PTC 不连接任何 MCP 服务，`DisabledMcps` 等会话设置不生效。
 - `active_tool_names_for(mode)` 给出当前模式实际的工具名列表，用于提示词预览与 token 估算。
 

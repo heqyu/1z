@@ -115,6 +115,16 @@ fn run_turn(
                     UiEventWire::TurnStarted { session_id: sid, text } if sid == session_id => {
                         println!("> {text}");
                     }
+                    UiEventWire::TodosUpdated {
+                        session_id: sid,
+                        todos,
+                    } if sid == session_id => {
+                        println!(
+                            "  · 任务进度  {}",
+                            onez_core::todo::format_todo_summary_zh(&todos)
+                        );
+                        let _ = std::io::stdout().flush();
+                    }
                     UiEventWire::Agent { session_id: sid, event } if sid == session_id => {
                         match event {
                             WireAgentEvent::ToolExecutionStart { tool_name, .. } => {

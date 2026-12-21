@@ -4743,6 +4743,203 @@ fn changes_inline_preview_accepts_and_rolls_back_files() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[test]
+fn overview_shows_live_todo_progress_and_toggles_long_lists() {
+    use onez_core::{TodoItem, TodoStatus};
+
+    let (root, paths) = setup("overview-todos", true);
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths));
+    harness.frame();
+    assert_eq!(harness.app.right_tab, RightTab::Overview);
+    assert!(
+        harness.find(Role::Label, "任务进度").is_none(),
+        "empty sessions should not clutter Overview with a todo card"
+    );
+
+    let session_id = harness.app.session.as_ref().unwrap().id.clone();
+    harness
+        .app
+        .events
+        .lock()
+        .unwrap()
+        .push_back(AppEvent::Ui(UiEvent::TodosUpdated {
+            session_id: session_id.clone(),
+            todos: vec![
+                TodoItem {
+                    id: "1".into(),
+                    content: "梳理核心数据结构".into(),
+                    status: TodoStatus::Completed,
+                    active_form: None,
+                },
+                TodoItem {
+                    id: "2".into(),
+                    content: "实现概览进度卡片".into(),
+                    status: TodoStatus::InProgress,
+                    active_form: Some("正在实现概览进度卡片".into()),
+                },
+                TodoItem {
+                    id: "3".into(),
+                    content: "补齐测试与验证".into(),
+                    status: TodoStatus::Pending,
+                    active_form: None,
+                },
+            ],
+        }));
+    harness.frame();
+
+    assert!(harness.find(Role::Label, "任务进度").is_some());
+    assert!(harness.find(Role::Label, "进行中").is_some());
+    assert!(harness.find(Role::Label, "1/3").is_some());
+    assert!(harness.find(Role::Label, "梳理核心数据结构").is_some());
+    assert!(harness.find(Role::Label, "正在实现概览进度卡片").is_some());
+    assert!(harness.find(Role::Label, "补齐测试与验证").is_some());
+    assert!(harness
+        .find(Role::Label, "已完成 1 · 进行中 1 · 待处理 1")
+        .is_some());
+
+    // Long todo lists collapse to 6 items and expand on click.
+    let long_todos: Vec<TodoItem> = (1..=8)
+        .map(|i| TodoItem {
+            id: i.to_string(),
+            content: format!("任务步骤 {i}"),
+            status: if i <= 4 {
+                TodoStatus::Completed
+            } else if i == 5 {
+                TodoStatus::InProgress
+            } else {
+                TodoStatus::Pending
+            },
+            active_form: None,
+        })
+        .collect();
+    harness
+        .app
+        .events
+        .lock()
+        .unwrap()
+        .push_back(AppEvent::Ui(UiEvent::TodosUpdated {
+            session_id: session_id.clone(),
+            todos: long_todos,
+        }));
+    harness.frame();
+    assert!(harness.find(Role::Label, "任务步骤 5").is_some());
+    assert!(harness.find(Role::Label, "任务步骤 1").is_none());
+    assert!(harness.find(Role::Button, "展开全部（8）").is_some());
+
+    harness.click(Role::Button, "展开全部（8）");
+    harness.frame();
+    assert!(harness.find(Role::Label, "任务步骤 1").is_some());
+    assert!(harness.find(Role::Label, "任务步骤 8").is_some());
+    assert!(harness.find(Role::Button, "收起").is_some());
+
+    // Completing all active items switches the badge to 已完成.
+    harness
+        .app
+        .events
+        .lock()
+        .unwrap()
+        .push_back(AppEvent::Ui(UiEvent::TodosUpdated {
+            session_id,
+            todos: vec![
+                TodoItem {
+                    id: "1".into(),
+                    content: "第一步".into(),
+                    status: TodoStatus::Completed,
+                    active_form: None,
+                },
+                TodoItem {
+                    id: "2".into(),
+                    content: "第二步".into(),
+                    status: TodoStatus::Completed,
+                    active_form: None,
+                },
+            ],
+        }));
+    harness.frame();
+    assert!(harness.find(Role::Label, "已完成").is_some());
+    assert!(harness.find(Role::Label, "2/2").is_some());
+
+    assert_eq!(onez_desktop::app::tool_label("todo_write"), "任务清单");
+    assert_eq!(
+        onez_desktop::app::tool_summary(
+            "todo_write",
+            &serde_json::json!({
+                "todos": [
+                    { "content": "准备", "status": "completed" },
+                    { "content": "实现", "status": "in_progress", "activeForm": "编码中" }
+                ]
+            })
+        ),
+        "1/2 已完成 · 正在：编码中"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn todo_write_live_run_updates_overview_panel() {
+    use rpi_ai::providers::faux::{faux_assistant_message, FauxStep};
+
+    let (root, paths) = setup("live-todo-run", false);
+    let mut call_msg = AssistantMessage::empty(Api::OpenaiCompletions, "faux", "faux-model", 1);
+    call_msg.stop_reason = StopReason::ToolUse;
+    call_msg.content = vec![Content::ToolCall(ToolCall {
+        kind: ToolCallType,
+        id: "todo-live-1".into(),
+        name: "todo_write".into(),
+        arguments: serde_json::json!({
+            "todos": [
+                { "id": "1", "content": "分析需求", "status": "completed" },
+                { "id": "2", "content": "实现功能", "status": "in_progress", "activeForm": "正在实现功能" },
+                { "id": "3", "content": "运行验证", "status": "pending" }
+            ]
+        }),
+        thought_signature: None,
+        namespace: None,
+        recorded: None,
+    })];
+    let script = FauxScript::new();
+    script.set_responses(vec![
+        FauxStep::Message(call_msg),
+        FauxStep::Message(faux_assistant_message("已规划并开始推进。", StopReason::Stop)),
+    ]);
+    let provider = FauxProvider::new(script);
+    let binding = RunBinding {
+        model: provider.default_model().clone(),
+        provider,
+        thinking_level: ThinkingLevel::Off,
+    };
+    let resolver = Arc::new(move |_config: &AppConfig| Ok(binding.clone()));
+    let mut harness = Harness::with(
+        Setup::new().size(1280, 820),
+        OnezApp::new_with_resolver(paths.clone(), resolver),
+    );
+    harness.click(Role::MultilineTextInput, "输入消息");
+    harness.type_text("请拆解任务并执行");
+    harness.key(Key::Enter);
+
+    let finished = pump(&mut harness, Duration::from_secs(15), |app| {
+        !app.active_running()
+            && app
+                .session
+                .as_ref()
+                .is_some_and(|session| !session.todos.is_empty())
+    });
+    assert!(finished, "live run should finish and populate session todos");
+    harness.frame();
+    assert!(harness.find(Role::Label, "任务进度").is_some());
+    assert!(harness.find(Role::Label, "1/3").is_some());
+    assert!(harness.find(Role::Label, "正在实现功能").is_some());
+
+    // Reloading from SQLite retains the persisted todos.
+    let session_id = harness.app.session.as_ref().unwrap().id.clone();
+    let persisted = SessionStore::from_paths(&paths)
+        .load(&session_id)
+        .expect("session saved");
+    assert_eq!(persisted.todos.len(), 3);
+    assert_eq!(persisted.todos[1].display_text(), "正在实现功能");
+    let _ = fs::remove_dir_all(root);
+}
+
 fn top_label(harness: &Harness<OnezApp>, name: &str) -> cpui_test::Element {
     harness
         .all(Role::Label)

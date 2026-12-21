@@ -150,6 +150,7 @@ impl OnezApp {
         self.trace_turn_open.clear();
         self.show_process_artifacts = false;
         self.prompt_sections_expanded.clear();
+        self.todos_expanded = false;
         self.selected_image = None;
         if self.right_tab == RightTab::Image {
             self.right_tab = RightTab::Overview;

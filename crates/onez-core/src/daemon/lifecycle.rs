@@ -132,6 +132,7 @@ impl Sessions {
             | UiEvent::SessionTitleUpdated { session_id, .. }
             | UiEvent::SessionGoalCleared { session_id, .. }
             | UiEvent::ModeStateChanged { session_id, .. }
+            | UiEvent::TodosUpdated { session_id, .. }
             | UiEvent::QueueChanged { session_id, .. }
             | UiEvent::Steered { session_id, .. }
             | UiEvent::TraceUpdated { session_id, .. }

@@ -80,6 +80,11 @@ pub enum UiEvent {
         session_id: String,
         state: ModeState,
     },
+    /// The session's structured todo list was updated by `todo_write`.
+    TodosUpdated {
+        session_id: String,
+        todos: Vec<crate::todo::TodoItem>,
+    },
     /// The run could not start (for example the model has no credentials).
     RunFailed { session_id: String, error: String },
     /// Queued follow-up messages changed.

@@ -4,12 +4,18 @@ use super::{
     card_style, dot, hairline, hint, inspector_link_button, segmented_bar, stat_block, ChangedFile,
 };
 use crate::app::{ContextCategory, OnezApp, Page, RightTab};
+use crate::theme;
 use crate::widgets;
-use cpui::{Color, Theme, Ui};
+use cpui::{Color, IconName, Rect, Sizing, Style, Theme, Ui};
+use onez_core::todo::{summarize_todos, TodoItem, TodoStatus};
 use onez_core::trace;
 use onez_core::util;
 
+/// Maximum todo items shown inline in the Overview card before showing an expand link.
+const MAX_COLLAPSED_TODOS: usize = 6;
+
 enum OverviewAction {
+    ToggleTodos,
     Compact,
     Changes,
     Trace,
@@ -65,6 +71,88 @@ impl OnezApp {
             .count();
 
         let mut action: Option<OverviewAction> = None;
+
+        // Task progress card (populated live by `todo_write`, hidden when empty).
+        let todos = self
+            .session
+            .as_ref()
+            .map(|session| session.todos.clone())
+            .unwrap_or_default();
+        if !todos.is_empty() {
+            let summary = summarize_todos(&todos);
+            let expanded = self.todos_expanded;
+            let (badge_label, badge_color) = if summary.is_all_done() {
+                ("已完成", t.success)
+            } else if summary.in_progress > 0 {
+                ("进行中", t.accent)
+            } else if summary.active_total == 0 {
+                ("已取消", t.muted_foreground)
+            } else {
+                ("待执行", t.muted_foreground)
+            };
+            ui.container(card_style(&t)).children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .gap(6)
+                    .children(|ui| {
+                        ui.row().items_center().gap(6).children(|ui| {
+                            ui.icon(IconName::SquareCheck)
+                                .size(14)
+                                .text_color(badge_color);
+                            ui.text("任务进度").text_size(13.0).font_medium();
+                        });
+                        ui.row().items_center().gap(6).children(|ui| {
+                            widgets::tag(ui, badge_label, badge_color);
+                            ui.text(format!("{}/{}", summary.completed, summary.active_total))
+                                .text_size(12.5)
+                                .font_semibold()
+                                .text_color(if summary.is_all_done() {
+                                    t.success
+                                } else {
+                                    t.foreground
+                                });
+                        });
+                    });
+                todo_progress_bar(ui, 6.0, summary.completed, summary.in_progress, summary.active_total);
+                let visible = visible_todo_indices(&todos, expanded, MAX_COLLAPSED_TODOS);
+                ui.column().w_fill().gap(4).children(|ui| {
+                    for index in visible {
+                        todo_item_row(ui, &t, &todos[index]);
+                    }
+                });
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .gap(6)
+                    .children(|ui| {
+                        let mut parts = vec![
+                            format!("已完成 {}", summary.completed),
+                            format!("进行中 {}", summary.in_progress),
+                            format!("待处理 {}", summary.pending),
+                        ];
+                        if summary.cancelled > 0 {
+                            parts.push(format!("已取消 {}", summary.cancelled));
+                        }
+                        ui.text(parts.join(" · "))
+                            .text_size(11.0)
+                            .muted()
+                            .truncate();
+                        if todos.len() > MAX_COLLAPSED_TODOS {
+                            let label = if expanded {
+                                "收起".to_string()
+                            } else {
+                                format!("展开全部（{}）", todos.len())
+                            };
+                            if inspector_link_button(ui, &label) {
+                                action = Some(OverviewAction::ToggleTodos);
+                            }
+                        }
+                    });
+            });
+        }
 
         // Active model card: the model, context budget and thinking level of the current
         // conversation; while idle these are changed from the composer toolbar instead.
@@ -399,6 +487,9 @@ impl OnezApp {
         });
 
         match action {
+            Some(OverviewAction::ToggleTodos) => {
+                self.todos_expanded = !self.todos_expanded;
+            }
             Some(OverviewAction::Compact) => {
                 if self.active_running() {
                     self.pending_toast = Some("当前任务运行中，结束后再压缩上下文".into());
@@ -462,4 +553,167 @@ fn overview_change_row(
             .text_color(t.danger)
             .font_medium();
     });
+}
+
+/// True completion bar (unlike [`segmented_bar`], which normalizes active segments to 100%).
+/// Draws completed items in `success`, in-progress items in `accent`, and leaves pending items
+/// as the muted track.
+fn todo_progress_bar(
+    ui: &mut Ui,
+    height: f32,
+    completed: usize,
+    in_progress: usize,
+    active_total: usize,
+) {
+    ui.canvas(Sizing::FILL, height).paint(move |p| {
+        let (w, h) = p.size();
+        if w <= 0.0 {
+            return;
+        }
+        let (muted, success, accent) = {
+            let t = p.theme();
+            (t.muted, t.success, t.accent)
+        };
+        p.rounded(Rect::new(0.0, 0.0, w, h), h / 2.0, muted);
+        if active_total == 0 {
+            return;
+        }
+        let denom = active_total as f32;
+        let done_w = ((completed as f32 / denom) * w).clamp(0.0, w);
+        let active_w = ((in_progress as f32 / denom) * w).clamp(0.0, (w - done_w).max(0.0));
+        let gap = if completed > 0 && in_progress > 0 {
+            2.0
+        } else {
+            0.0
+        };
+        if completed > 0 {
+            let drawn = (done_w - gap * 0.5).max(h.min(w));
+            p.rounded(Rect::new(0.0, 0.0, drawn.min(w), h), h / 2.0, success);
+        }
+        if in_progress > 0 {
+            let start = (done_w + gap * 0.5).min(w);
+            let avail = (w - start).max(0.0);
+            if avail > 0.0 {
+                let drawn = (active_w - gap * 0.5).max(h.min(avail)).min(avail);
+                p.rounded(Rect::new(start, 0.0, drawn, h), h / 2.0, accent);
+            }
+        }
+    });
+}
+
+fn todo_item_row(ui: &mut Ui, t: &Theme, item: &TodoItem) {
+    let row_style = match item.status {
+        TodoStatus::InProgress => Style::row()
+            .w_fill()
+            .items_start()
+            .gap(7)
+            .px(7)
+            .py(5)
+            .rounded(8)
+            .bg(theme::soft(t, t.accent)),
+        _ => Style::row().w_fill().items_start().gap(7).px(4).py(2),
+    };
+    ui.container(row_style).children(|ui| match item.status {
+        TodoStatus::InProgress => {
+            ui.container(Style::default().pt(2)).children(|ui| {
+                ui.icon(IconName::Loader).size(13).text_color(t.accent);
+            });
+            ui.text(item.display_text())
+                .text_size(12.5)
+                .font_medium()
+                .text_color(t.foreground)
+                .line_height(18.0)
+                .w_fill();
+        }
+        TodoStatus::Completed => {
+            ui.container(Style::default().pt(2)).children(|ui| {
+                ui.icon(IconName::Check).size(13).text_color(t.success);
+            });
+            ui.text(&item.content)
+                .text_size(12.0)
+                .text_color(t.muted_foreground)
+                .line_height(17.5)
+                .w_fill();
+        }
+        TodoStatus::Pending => {
+            ui.container(Style::default().pt(3)).children(|ui| {
+                ui.icon(IconName::Circle)
+                    .size(11)
+                    .text_color(t.muted_foreground);
+            });
+            ui.text(&item.content)
+                .text_size(12.0)
+                .text_color(t.foreground)
+                .line_height(17.5)
+                .w_fill();
+        }
+        TodoStatus::Cancelled => {
+            ui.container(Style::default().pt(3)).children(|ui| {
+                ui.icon(IconName::MinusCircle)
+                    .size(11)
+                    .text_color(t.muted_foreground);
+            });
+            ui.text(format!("{}（已取消）", item.content))
+                .text_size(11.5)
+                .text_color(t.muted_foreground)
+                .line_height(17.0)
+                .w_fill();
+        }
+    });
+}
+
+/// Picks up to `limit` todo indices in original order when collapsed, keeping active items visible
+/// and framing them with nearby completed/pending steps.
+fn visible_todo_indices(todos: &[TodoItem], expanded: bool, limit: usize) -> Vec<usize> {
+    if expanded || todos.len() <= limit {
+        return (0..todos.len()).collect();
+    }
+    if let Some(first_active) = todos
+        .iter()
+        .position(|item| item.status == TodoStatus::InProgress)
+    {
+        let start = first_active.saturating_sub(1).min(todos.len() - limit);
+        return (start..start + limit).collect();
+    }
+    if let Some(first_pending) = todos
+        .iter()
+        .position(|item| item.status == TodoStatus::Pending)
+    {
+        let start = first_pending.saturating_sub(1).min(todos.len() - limit);
+        return (start..start + limit).collect();
+    }
+    (todos.len() - limit..todos.len()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str, status: TodoStatus) -> TodoItem {
+        TodoItem {
+            id: id.into(),
+            content: format!("Task {id}"),
+            status,
+            active_form: None,
+        }
+    }
+
+    #[test]
+    fn visible_todo_indices_frames_active_frontier_when_collapsed() {
+        let todos = vec![
+            item("1", TodoStatus::Completed),
+            item("2", TodoStatus::Completed),
+            item("3", TodoStatus::Completed),
+            item("4", TodoStatus::Completed),
+            item("5", TodoStatus::InProgress),
+            item("6", TodoStatus::Pending),
+            item("7", TodoStatus::Pending),
+            item("8", TodoStatus::Pending),
+        ];
+        assert_eq!(visible_todo_indices(&todos, false, 6), vec![2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            visible_todo_indices(&todos, true, 6),
+            vec![0, 1, 2, 3, 4, 5, 6, 7]
+        );
+    }
 }

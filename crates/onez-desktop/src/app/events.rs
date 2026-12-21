@@ -155,6 +155,13 @@ impl OnezApp {
                     }
                 }
             }
+            UiEvent::TodosUpdated { session_id, todos } => {
+                if let Some(session) = self.session.as_mut() {
+                    if session.id == session_id {
+                        session.todos = todos;
+                    }
+                }
+            }
             UiEvent::RunFailed { session_id, error } => {
                 self.runs.remove(&session_id);
                 self.run_errors.insert(session_id, error);

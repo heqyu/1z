@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::SessionModelConfig;
 use crate::mode::{ModeState, WorkMode};
 use crate::paths::AppPaths;
+use crate::todo::TodoItem;
 use crate::util::{new_id, now_ms, title_from_prompt, truncate_chars};
 
 /// Suffix appended to forked session titles.
@@ -72,6 +73,9 @@ pub struct Session {
     /// Runtime state of the work mode (workspace checkpoint / rollback flag).
     #[serde(default, skip_serializing_if = "ModeState::is_empty")]
     pub mode_state: ModeState,
+    /// Structured task list managed by the `todo_write` tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos: Vec<TodoItem>,
     /// Timing/phase metrics captured while runs execute in the daemon.
     #[serde(default, skip_serializing_if = "SessionTrace::is_empty")]
     pub trace: SessionTrace,
@@ -243,6 +247,7 @@ impl Session {
             tags: Vec::new(),
             mode: WorkMode::default(),
             mode_state: ModeState::default(),
+            todos: Vec::new(),
             trace: SessionTrace::default(),
         }
     }
@@ -687,12 +692,14 @@ fn fork_meta(source: &Session) -> Session {
         tags: Vec::new(),
         mode: source.mode,
         mode_state: ModeState::default(),
+        todos: Vec::new(),
         trace: SessionTrace::default(),
     }
 }
 
 fn fork_with_messages(source: &Session, messages: Vec<AgentMessage>) -> Session {
     let mut forked = fork_meta(source);
+    forked.todos = crate::todo::todos_from_messages(&messages).unwrap_or_default();
     forked.messages = messages;
     forked
 }
@@ -910,6 +917,7 @@ fn open_connection(path: &Path) -> Connection {
              tags TEXT NOT NULL DEFAULT '[]',
              mode TEXT NOT NULL DEFAULT 'collab',
              mode_state TEXT NOT NULL DEFAULT '{}',
+             todos TEXT NOT NULL DEFAULT '[]',
              trace TEXT NOT NULL DEFAULT '{}',
              message_count INTEGER NOT NULL DEFAULT 0
          );
@@ -976,6 +984,19 @@ fn open_connection(path: &Path) -> Connection {
             [],
         );
     }
+    let has_todos = conn
+        .prepare("PRAGMA table_info(sessions)")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .map(|rows| rows.filter_map(Result::ok).any(|name| name == "todos"))
+        })
+        .unwrap_or(false);
+    if !has_todos {
+        let _ = conn.execute(
+            "ALTER TABLE sessions ADD COLUMN todos TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+    }
     conn
 }
 
@@ -984,7 +1005,7 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         .prepare(
             "SELECT id, title, workspace, created_at, updated_at, model, parent_id,
                     disabled_mcps, disabled_skills, goal, trace, model_config, tags,
-                    mode, mode_state
+                    mode, mode_state, todos
              FROM sessions WHERE id = ?1",
         )
         .map_err(db_err)?;
@@ -1006,6 +1027,7 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
                 row.get::<_, String>(12)?,
                 row.get::<_, String>(13)?,
                 row.get::<_, String>(14)?,
+                row.get::<_, String>(15)?,
             ))
         })
         .optional()
@@ -1026,6 +1048,7 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         tags,
         mode,
         mode_state,
+        todos,
     )) = row
     else {
         return Ok(None);
@@ -1047,6 +1070,7 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         tags: serde_json::from_str(&tags).unwrap_or_default(),
         mode: WorkMode::parse(&mode).unwrap_or_default(),
         mode_state: serde_json::from_str(&mode_state).unwrap_or_default(),
+        todos: serde_json::from_str(&todos).unwrap_or_default(),
         trace: serde_json::from_str(&trace).unwrap_or_default(),
     }))
 }
@@ -1068,11 +1092,13 @@ fn write_session_row(
         .map_err(|err| format!("无法序列化会话标签：{err}"))?;
     let mode_state = serde_json::to_string(&session.mode_state)
         .map_err(|err| format!("无法序列化会话模式状态：{err}"))?;
+    let todos = serde_json::to_string(&session.todos)
+        .map_err(|err| format!("无法序列化会话任务清单：{err}"))?;
     tx.execute(
         "INSERT INTO sessions (id, title, workspace, created_at, updated_at, model, parent_id,
                                disabled_mcps, disabled_skills, goal, trace, model_config,
-                               tags, message_count, mode, mode_state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                               tags, message_count, mode, mode_state, todos)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT(id) DO UPDATE SET
              title = excluded.title,
              workspace = excluded.workspace,
@@ -1088,7 +1114,8 @@ fn write_session_row(
              tags = excluded.tags,
              message_count = excluded.message_count,
              mode = excluded.mode,
-             mode_state = excluded.mode_state",
+             mode_state = excluded.mode_state,
+             todos = excluded.todos",
         params![
             session.id,
             session.title,
@@ -1106,6 +1133,7 @@ fn write_session_row(
             message_count as i64,
             session.mode.id(),
             mode_state,
+            todos,
         ],
     )
     .map_err(db_err)?;
@@ -1280,8 +1308,16 @@ impl SessionStore {
         if keep > session.messages.len() {
             return Err("无法重新生成：消息位置无效".into());
         }
+        let dropped_had_todos = crate::todo::messages_contain_todo_write(&session.messages[keep..]);
         session.messages.truncate(keep);
         session.payload_ids.truncate(keep);
+        if keep == 0 {
+            session.todos.clear();
+        } else if let Some(recovered) = crate::todo::todos_from_messages(&session.messages) {
+            session.todos = recovered;
+        } else if dropped_had_todos {
+            session.todos.clear();
+        }
         let turns = session
             .messages
             .iter()
@@ -1551,9 +1587,13 @@ impl SessionStore {
         tx.commit().map_err(db_err)?;
         // Drop the connection guard before loading the new branch through the same store lock.
         drop(conn);
-        let loaded = self
+        let mut loaded = self
             .load(&new_id)
             .ok_or_else(|| "无法加载新分支".to_string())?;
+        if let Some(todos) = crate::todo::todos_from_messages(&loaded.messages) {
+            loaded.todos = todos;
+            self.save_meta(&mut loaded)?;
+        }
         Ok((loaded, prompt_out))
     }
 
@@ -2243,6 +2283,145 @@ mod tests {
         store.delete(&forked.id).unwrap();
         assert!(store.list().is_empty());
         assert_eq!(payload_count(&store), 0);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn store_persists_todos_upgrades_old_schema_and_syncs_fork_rewind() {
+        use crate::todo::{TodoItem, TodoStatus};
+
+        let dir = std::env::temp_dir().join(format!(
+            "1z-sessions-todos-test-{}",
+            crate::util::new_id("t")
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("sessions.db");
+        // Seed an older schema without the `todos` column to confirm upgrade path.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    workspace TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    model TEXT,
+                    parent_id TEXT,
+                    disabled_mcps TEXT NOT NULL DEFAULT '[]',
+                    disabled_skills TEXT NOT NULL DEFAULT '[]',
+                    goal TEXT,
+                    model_config TEXT NOT NULL DEFAULT '{}',
+                    tags TEXT NOT NULL DEFAULT '[]',
+                    mode TEXT NOT NULL DEFAULT 'collab',
+                    mode_state TEXT NOT NULL DEFAULT '{}',
+                    trace TEXT NOT NULL DEFAULT '{}',
+                    message_count INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO sessions (id, title, workspace, created_at, updated_at)
+                VALUES ('legacy', 'Old', 'E:/proj', 1, 1);",
+            )
+            .unwrap();
+        }
+        let store = SessionStore::open(db);
+        let legacy = store.load("legacy").expect("legacy session upgraded");
+        assert!(legacy.todos.is_empty());
+
+        let todo_call = |id: &str, args: serde_json::Value, ts: i64| {
+            let mut assistant = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", ts);
+            assistant.stop_reason = StopReason::ToolUse;
+            assistant.content = vec![Content::ToolCall(ToolCall {
+                kind: rpi_ai::types::ToolCallType,
+                id: id.into(),
+                name: crate::tools::TODO_WRITE_TOOL.into(),
+                arguments: args,
+                thought_signature: None,
+                namespace: None,
+                recorded: None,
+            })];
+            let result = rpi_ai::types::ToolResultMessage {
+                role: rpi_ai::types::ToolResultRole,
+                tool_call_id: id.into(),
+                tool_name: crate::tools::TODO_WRITE_TOOL.into(),
+                content: vec![Content::text("Todos updated.")],
+                details: None,
+                usage: None,
+                added_tool_names: Vec::new(),
+                is_error: false,
+                timestamp: ts + 1,
+            };
+            (
+                AgentMessage::Assistant(Box::new(assistant)),
+                AgentMessage::ToolResult(Box::new(result)),
+            )
+        };
+
+        let mut session = Session::new(Path::new("E:/proj"));
+        let (a1, r1) = todo_call(
+            "c1",
+            serde_json::json!({
+                "todos": [
+                    { "id": "1", "content": "Step one", "status": "in_progress", "activeForm": "Doing step one" },
+                    { "id": "2", "content": "Step two", "status": "pending" }
+                ]
+            }),
+            10,
+        );
+        let (a2, r2) = todo_call(
+            "c2",
+            serde_json::json!({
+                "todos": [
+                    { "id": "1", "content": "Step one", "status": "completed" },
+                    { "id": "2", "content": "Step two", "status": "completed" }
+                ]
+            }),
+            20,
+        );
+        session.messages = vec![
+            user("Start"),
+            a1,
+            r1,
+            assistant("Halfway"),
+            user("Finish"),
+            a2,
+            r2,
+            assistant("Done"),
+        ];
+        session.todos = vec![
+            TodoItem {
+                id: "1".into(),
+                content: "Step one".into(),
+                status: TodoStatus::Completed,
+                active_form: None,
+            },
+            TodoItem {
+                id: "2".into(),
+                content: "Step two".into(),
+                status: TodoStatus::Completed,
+                active_form: None,
+            },
+        ];
+        store.save(&mut session).unwrap();
+        let loaded = store.load(&session.id).unwrap();
+        assert_eq!(loaded.todos, session.todos);
+
+        // Forking before turn 2 recovers the turn-1 todo snapshot, not the final state.
+        let (forked, _) = store.fork_before_user(&session.id, 4).unwrap();
+        assert_eq!(forked.todos.len(), 2);
+        assert_eq!(forked.todos[0].status, TodoStatus::InProgress);
+        assert_eq!(forked.todos[0].active_form.as_deref(), Some("Doing step one"));
+        assert_eq!(forked.todos[1].status, TodoStatus::Pending);
+
+        // Rewinding to before turn 2 also restores the earlier todo snapshot.
+        let mut rewound = store.load(&session.id).unwrap();
+        store.rewind_session(&mut rewound, 4).unwrap();
+        assert_eq!(rewound.todos[0].status, TodoStatus::InProgress);
+        assert_eq!(rewound.todos[1].status, TodoStatus::Pending);
+
+        // Rewinding to 0 clears todos completely.
+        store.rewind_session(&mut rewound, 0).unwrap();
+        assert!(rewound.todos.is_empty());
+
         let _ = fs::remove_dir_all(dir);
     }
 }

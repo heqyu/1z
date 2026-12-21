@@ -35,6 +35,7 @@ pub mod request_trace;
 pub mod session;
 pub mod skills;
 pub mod title;
+pub mod todo;
 pub mod tools;
 pub mod trace;
 pub mod util;
@@ -46,6 +47,7 @@ pub use mode::{ModeState, WorkMode};
 pub use paths::AppPaths;
 pub use rpi_ai::ThinkingLevel;
 pub use session::{Session, SessionStore, SessionSummary};
+pub use todo::{TodoItem, TodoStatus, TodoSummary};
 
 /// Re-exports of pi-rust message and event types used by frontends.
 pub mod types {

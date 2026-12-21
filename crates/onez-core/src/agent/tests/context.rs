@@ -8,6 +8,7 @@ fn active_tools_include_file_shell_and_memory() {
     assert!(names.contains(&"read"));
     assert!(names.contains(&"write"));
     assert!(names.contains(&"edit"));
+    assert!(names.contains(&"todo_write"));
     assert!(names.contains(&"memory_read"));
     assert!(names.contains(&"memory_write"));
     assert!(names.contains(&"memory_delete"));

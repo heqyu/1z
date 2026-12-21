@@ -733,4 +733,106 @@ mod tests {
         drop(guard);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn todo_write_updates_live_subscribers_and_persists_in_session() {
+        use crate::todo::TodoStatus;
+        use rpi_ai::providers::faux::{faux_assistant_message, FauxStep};
+        use rpi_ai::types::{Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType};
+
+        let root = std::env::temp_dir().join(format!(
+            "1z-daemon-todo-test-{}",
+            crate::util::new_id("t")
+        ));
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let paths = AppPaths::at(root.join("home"));
+
+        let mut call_msg = AssistantMessage::empty(Api::OpenaiCompletions, "faux", "faux-model", 1);
+        call_msg.stop_reason = StopReason::ToolUse;
+        call_msg.content = vec![Content::ToolCall(ToolCall {
+            kind: ToolCallType,
+            id: "todo-1".into(),
+            name: crate::tools::TODO_WRITE_TOOL.into(),
+            arguments: serde_json::json!({
+                "todos": [
+                    { "id": "1", "content": "Inspect core", "status": "completed" },
+                    { "id": "2", "content": "Wire UI", "status": "in_progress", "activeForm": "Wiring UI" },
+                    { "id": "3", "content": "Verify", "status": "pending" }
+                ]
+            }),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        })];
+        let script = FauxScript::new();
+        script.set_responses(vec![
+            FauxStep::Message(call_msg),
+            FauxStep::Message(faux_assistant_message("Updated todos.", StopReason::Stop)),
+        ]);
+        let provider = FauxProvider::new(script);
+        let binding = RunBinding {
+            model: provider.default_model().clone(),
+            provider,
+            thinking_level: ThinkingLevel::Off,
+        };
+        let resolver: Resolver = Arc::new(move |_config: &AppConfig| Ok(binding.clone()));
+        let (endpoint, guard) = spawn_with_resolver(paths.clone(), resolver).unwrap();
+        let client = DaemonClient::connect(endpoint).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _sub = client.subscribe(move |event| {
+            let _ = tx.send(event);
+        });
+
+        let session_id = "s-daemon-todos";
+        client
+            .start_run(
+                session_id,
+                &workspace,
+                "plan this".into(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+
+        let mut seen_todos = None;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(PushEvent::Event(UiEventWire::TodosUpdated {
+                    session_id: sid,
+                    todos,
+                })) if sid == session_id => {
+                    seen_todos = Some(todos);
+                }
+                Ok(PushEvent::Event(UiEventWire::RunFinished {
+                    session_id: sid,
+                    error,
+                    ..
+                })) if sid == session_id => {
+                    assert_eq!(error, None);
+                    break;
+                }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let pushed = seen_todos.expect("subscriber should receive TodosUpdated");
+        assert_eq!(pushed.len(), 3);
+        assert_eq!(pushed[0].status, TodoStatus::Completed);
+        assert_eq!(pushed[1].status, TodoStatus::InProgress);
+        assert_eq!(pushed[1].display_text(), "Wiring UI");
+        assert_eq!(pushed[2].status, TodoStatus::Pending);
+
+        let loaded = client
+            .load_session(session_id)
+            .unwrap()
+            .expect("session persisted");
+        assert_eq!(loaded.todos, pushed);
+
+        drop(client);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

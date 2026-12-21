@@ -692,6 +692,23 @@ fn coordinate(
                 |_| {},
             );
         }
+        UiEvent::TodosUpdated { session_id, todos } => {
+            let Some(handle) = hub.active_session(session_id) else {
+                return;
+            };
+            {
+                let mut session = lock_session(&handle);
+                session.todos = todos.clone();
+                let _ = store_guard(store).save_meta(&mut session);
+            }
+            hub.mutate_and_send_all(
+                vec![UiEventWire::TodosUpdated {
+                    session_id: session_id.clone(),
+                    todos: todos.clone(),
+                }],
+                |_| {},
+            );
+        }
         UiEvent::RunFailed { session_id, .. } => {
             let mut live = traces.remove(session_id);
             let Some(handle) = hub.active_session(session_id) else {

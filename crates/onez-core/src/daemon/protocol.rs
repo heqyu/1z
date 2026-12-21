@@ -21,9 +21,10 @@ use crate::agent::UiEvent;
 use crate::config::{AppConfig, SessionModelConfig};
 use crate::mode::{ModeState, WorkMode};
 use crate::session::{Session, SessionSummary, SessionTrace};
+use crate::todo::TodoItem;
 
 /// Bumped whenever the wire shape changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Loopback address/port and auth token used to reach a running daemon.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -468,6 +469,10 @@ pub enum UiEventWire {
         session_id: String,
         state: ModeState,
     },
+    TodosUpdated {
+        session_id: String,
+        todos: Vec<TodoItem>,
+    },
     RunFailed {
         session_id: String,
         error: String,
@@ -557,6 +562,10 @@ impl UiEventWire {
                     state: state.clone(),
                 })
             }
+            UiEvent::TodosUpdated { session_id, todos } => Some(UiEventWire::TodosUpdated {
+                session_id: session_id.clone(),
+                todos: todos.clone(),
+            }),
             UiEvent::RunFailed { session_id, error } => Some(UiEventWire::RunFailed {
                 session_id: session_id.clone(),
                 error: error.clone(),
@@ -658,6 +667,9 @@ impl UiEventWire {
             }
             UiEventWire::ModeStateChanged { session_id, state } => {
                 UiEvent::ModeStateChanged { session_id, state }
+            }
+            UiEventWire::TodosUpdated { session_id, todos } => {
+                UiEvent::TodosUpdated { session_id, todos }
             }
             UiEventWire::RunFailed { session_id, error } => UiEvent::RunFailed { session_id, error },
             UiEventWire::QueueChanged {
@@ -805,6 +817,41 @@ mod tests {
                 assert_eq!(session_id, "s1");
                 assert_eq!(title, "修复登录 bug");
                 assert_eq!(fallback, "login is broken");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn todos_updated_event_round_trips_over_the_wire() {
+        let todos = vec![
+            crate::todo::TodoItem {
+                id: "1".into(),
+                content: "Inspect core".into(),
+                status: crate::todo::TodoStatus::Completed,
+                active_form: None,
+            },
+            crate::todo::TodoItem {
+                id: "2".into(),
+                content: "Render progress".into(),
+                status: crate::todo::TodoStatus::InProgress,
+                active_form: Some("Rendering progress".into()),
+            },
+        ];
+        let event = UiEvent::TodosUpdated {
+            session_id: "s1".into(),
+            todos: todos.clone(),
+        };
+        let wire = UiEventWire::from_ui(&event).expect("todos event serializes");
+        let decoded: UiEventWire =
+            serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
+        match decoded.into_ui() {
+            UiEvent::TodosUpdated {
+                session_id,
+                todos: decoded_todos,
+            } => {
+                assert_eq!(session_id, "s1");
+                assert_eq!(decoded_todos, todos);
             }
             other => panic!("unexpected event: {other:?}"),
         }
