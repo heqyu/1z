@@ -56,7 +56,7 @@ try {
 | [daemon/server.rs](../crates/onez-core/src/daemon/server.rs) | 入口创建服务与订阅中心。连接握手和订阅在 `transport.rs`，请求在 `requests.rs`，后台事件、轨迹与持久化在 `coordinator.rs`。 |
 | [app.rs](../crates/onez-desktop/src/app.rs) | `state.rs` 定义界面状态，`shell.rs` 管窗口与快捷键。`sessions.rs` 管切换和草稿，`runs.rs` 管发送、排队和分叉，`events.rs` 接收更新。模型、模式、工作区、附件和指令分别见 `models.rs`、`modes.rs`、`workspace.rs`、`images.rs`、`commands.rs`。 |
 | [chat.rs](../crates/onez-desktop/src/chat.rs) | 输入框和补全在 `composer.rs`，模型和预算控件在 `controls.rs`，排队卡片在 `queue.rs`。会话分组、回答和工具卡片分别在 `transcript.rs`、`turn.rs`、`process.rs`。 |
-| [inspector.rs](../crates/onez-desktop/src/inspector.rs) | `collect.rs` 计算文件变更，`change_list.rs` 从缓存筛选和分组，`changes.rs` 负责变更列表和回滚，`diff_view.rs` 实现独立的 Diff 窗口（左右/内联、折叠未变更、变更跳转、F7 关闭/重开）。概览、轨迹、配置、图片和外部编辑器分别在 `overview.rs`、`timeline.rs`、`config.rs`、`image.rs`、`editor.rs`。 |
+| [inspector.rs](../crates/onez-desktop/src/inspector.rs) | `collect.rs` 计算文件变更，`change_list.rs` 从缓存筛选和分组，`changes.rs` 负责变更列表和回滚，`diff_view.rs` 实现独立的 Diff 窗口（左右/内联、折叠未变更、变更跳转、F7 下一处/重开、左右等宽并同步横向滚动）。概览、轨迹、配置、图片和外部编辑器分别在 `overview.rs`、`timeline.rs`、`config.rs`、`image.rs`、`editor.rs`。 |
 | [views.rs](../crates/onez-desktop/src/views.rs) | `skills.rs` 和 `memory_page.rs` 管技能与记忆，`preferences.rs` 管偏好和工作模式，`providers.rs` 管模型服务商，`services.rs` 管 MCP 和后台服务，`dialogs.rs` 管通用确认框。 |
 
 ## 追踪一条消息
@@ -71,7 +71,7 @@ try {
 | 时序 | 应观察到的结果 |
 | --- | --- |
 | 两个客户端启动同一会话 | 仅一次成功。失败请求携带的 `rewind_to`、技能及 MCP 开关都不能生效，重连仍显示原任务。 |
-| 在模型准备或流式输出时停止 | 任务结束，队列清空，保留尚未完成的目标。准备期间取消不应继续发送用户提示。 |
+| 在模型准备或流式输出时停止 | 任务结束，待注入 steer 清空，保留尚未完成的目标。准备期间取消不应继续发送用户提示。 |
 | 活跃时删除会话 | 立即移除会话和快照。丢弃晚到的写入，保留结束通知。收完终态再释放该会话的占用。 |
 | 运行中自动压缩 | `Compacted` 只结束本次压缩，run 继续。单独发起的 `CompactSession` 收到该事件后才释放占用。 |
 | 压缩后的近期问答 | 检查点的 `retained_turns` 按用户消息界定原始轮次。模型先收到最新摘要，再收到保留的问答及检查点之后的消息。保留的历史回复用内容估算 token，从检查点之后的回复才重新采用 provider usage。 |
@@ -86,7 +86,7 @@ try {
 | 改动 | 命令 |
 | --- | --- |
 | RPC、断线、重复启动、删除 | `cargo test --locked -p onez-core --lib daemon::` |
-| 智能体运行、队列状态、停止 | `cargo test --locked -p onez-core --lib agent::` |
+| 智能体运行、Steer 注入、停止 | `cargo test --locked -p onez-core --lib agent::` |
 | 中断后续聊、工具配对 | `cargo test --locked -p onez-core --lib -- compact::tests::interrupted agent::tests::queue::interrupt_during_tool agent::tests::modes` |
 | 仅排队、编辑和中断 | `cargo test --locked -p onez-core --lib -- agent::queue::tests agent::tests::queue` |
 | 检查器变更收集和外部编辑器 | `cargo test --locked -p onez-desktop --lib inspector::` |

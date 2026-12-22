@@ -3,7 +3,6 @@
 mod composer;
 mod controls;
 mod process;
-mod queue;
 mod transcript;
 mod turn;
 
@@ -66,14 +65,13 @@ impl OnezApp {
                 .fill()
                 .stick_to_end()
                 .children_with_response(|ui| {
-                    ui.row()
+                    ui.column()
                         .w_fill()
                         .px(20)
                         .py(18)
+                        .gap(20)
                         .children(|ui| {
-                            ui.column().w_fill().gap(20).children(|ui| {
-                                self.transcript(ui, &mut sticky_headers);
-                            });
+                            self.transcript(ui, &mut sticky_headers);
                         });
                 });
             let t = ui.theme();
@@ -166,27 +164,24 @@ impl OnezApp {
             }
         }
 
-        ui.row()
+        ui.column()
             .w_fill()
             .px(side_pad)
             .pt(top_pad)
             .pb(bottom_pad)
             .children(|ui| {
-                ui.column().w_fill().children(|ui| {
-                    let (_, anchor) = ui
-                        .container(Style::column().w_fill())
-                        .children_with_response(|ui| {
-                            self.compaction_banner(ui);
-                            self.goal_banner(ui);
-                            self.run_snapshot_banner(ui);
-                            self.queue_section(ui);
-                            self.composer_card(ui);
-                            self.meta_chips(ui);
-                        });
-                    if !matches.is_empty() {
-                        self.slash_popup(ui, &matches, &anchor);
-                    }
-                });
+                let (_, anchor) = ui
+                    .container(Style::column().w_fill())
+                    .children_with_response(|ui| {
+                        self.compaction_banner(ui);
+                        self.goal_banner(ui);
+                        self.run_snapshot_banner(ui);
+                        self.composer_card(ui);
+                        self.meta_chips(ui);
+                    });
+                if !matches.is_empty() {
+                    self.slash_popup(ui, &matches, &anchor);
+                }
             });
     }
 }

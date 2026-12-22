@@ -1,6 +1,6 @@
-//! Submit prompts, edit history, queue follow-ups and fork conversations.
+//! Submit prompts, steer active runs, edit history and fork conversations.
 
-use super::{ImageAttachment, OnezApp, Page, PendingRewind, QueueEdit, RunUi};
+use super::{ImageAttachment, OnezApp, Page, PendingRewind, RunUi};
 use cpui::Ui;
 use onez_core::daemon::ForkKind;
 use onez_core::session::Session;
@@ -9,7 +9,7 @@ use onez_core::types::{AgentMessage, ImageContent};
 use onez_core::util;
 
 impl OnezApp {
-    /// Sends the composer text: starts a run when idle, or appends to the queue while running.
+    /// Sends the composer text: starts a run when idle, or steers into the running turn.
     pub fn send_current(&mut self, ui: &mut Ui) {
         if self.pending_images.is_empty() && self.execute_command_if_present() {
             return;
@@ -26,7 +26,7 @@ impl OnezApp {
                 self.pending_toast = Some("运行中暂不支持发送图片，请等待当前回复结束".into());
                 return;
             }
-            self.append_queue(ui);
+            self.steer_current(ui);
             return;
         }
         let text = self.input.trim().to_string();
@@ -118,10 +118,10 @@ impl OnezApp {
         if self.runs.contains_key(&session_id) {
             return false;
         }
-        let disabled_mcps = self
+        let mcp_overrides = self
             .session
             .as_ref()
-            .map(|session| session.disabled_mcps.clone())
+            .map(|session| session.mcp_overrides.clone())
             .unwrap_or_default();
         let disabled_skills = self
             .session
@@ -143,7 +143,7 @@ impl OnezApp {
             &self.workspace,
             prompt_text,
             images,
-            disabled_mcps,
+            mcp_overrides,
             disabled_skills,
             rewind_to,
             model_config,
@@ -264,51 +264,8 @@ impl OnezApp {
         self.pending_rewind = None;
     }
 
-    /// Appends the composer text to the running session's queue without interrupting output.
-    pub fn append_queue(&mut self, _ui: &mut Ui) {
-        if self.pending_images.is_empty() && self.execute_command_if_present() {
-            return;
-        }
-        if !self.pending_images.is_empty() {
-            self.pending_toast = Some("运行中暂不支持发送图片，请等待当前回复结束".into());
-            return;
-        }
-        let text = self.input.trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        let Some(session_id) = self.active_session_id() else {
-            return;
-        };
-        if !self.runs.contains_key(&session_id) {
-            self.send_current(_ui);
-            return;
-        }
-        let Some(service) = &self.service else {
-            return;
-        };
-        let expanded = expand_skill_input(&text, &self.context.skills.skills).unwrap_or(text);
-        match service.queue_message(&session_id, expanded.clone()) {
-            Ok(()) => {
-                self.input.clear();
-                self.slash_index = 0;
-                // Show the queued message immediately; the matching QueueChanged event from the
-                // service carries the same list and will reconcile this optimistic update.
-                if let Some(run) = self.runs.get_mut(&session_id) {
-                    if !run.queue.contains(&expanded) {
-                        run.queue.push(expanded);
-                    }
-                    run.queue_open = true;
-                }
-            }
-            Err(err) => {
-                self.run_errors.insert(session_id, err);
-            }
-        }
-    }
-
-    /// Aborts the current output and immediately sends the composer text.
-    pub fn interrupt_and_send(&mut self, ui: &mut Ui) {
+    /// Steers the composer text into the running session without interrupting current output.
+    pub fn steer_current(&mut self, ui: &mut Ui) {
         if self.pending_images.is_empty() && self.execute_command_if_present() {
             return;
         }
@@ -331,7 +288,7 @@ impl OnezApp {
             return;
         };
         let expanded = expand_skill_input(&text, &self.context.skills.skills).unwrap_or(text);
-        match service.interrupt_and_send(&session_id, expanded) {
+        match service.steer_message(&session_id, expanded) {
             Ok(()) => {
                 self.input.clear();
                 self.slash_index = 0;
@@ -349,100 +306,6 @@ impl OnezApp {
         };
         if let Some(service) = &self.service {
             let _ = service.abort(&session_id);
-        }
-    }
-
-    pub fn cancel_queued(&mut self, index: usize) {
-        let Some(session_id) = self.active_session_id() else {
-            return;
-        };
-        if let Some(service) = &self.service {
-            if let Err(err) = service.cancel_queued(&session_id, index) {
-                self.run_errors.insert(session_id, err);
-            }
-        }
-    }
-
-    /// 「追加此消息，不中断模型输出」: injects the queued message into the current turn.
-    pub fn steer_queued(&mut self, index: usize) {
-        let Some(session_id) = self.active_session_id() else {
-            return;
-        };
-        if let Some(service) = &self.service {
-            if let Err(err) = service.steer_queued(&session_id, index) {
-                self.pending_toast = Some(err);
-            }
-        }
-    }
-
-    /// 「中断当前输出并发送此消息」: aborts the current turn and sends the queued message.
-    pub fn interrupt_queued(&mut self, index: usize) {
-        let Some(session_id) = self.active_session_id() else {
-            return;
-        };
-        if let Some(service) = &self.service {
-            if let Err(err) = service.interrupt_queued(&session_id, index) {
-                self.pending_toast = Some(err);
-            }
-        }
-    }
-
-    /// Opens the inline editor for a queued message (held back from auto-send while editing).
-    pub fn begin_queue_edit(&mut self, index: usize, text: String) {
-        let Some(session_id) = self.active_session_id() else {
-            return;
-        };
-        let Some(service) = &self.service else {
-            return;
-        };
-        match service.begin_edit_queued(&session_id, index, &text) {
-            Ok(()) => {
-                if let Some(run) = self.runs.get_mut(&session_id) {
-                    run.queue_edit = Some(QueueEdit { index, text });
-                }
-            }
-            Err(err) => self.pending_toast = Some(err),
-        }
-    }
-
-    /// Saves the inline edit of a queued message in its original position.
-    pub fn save_queue_edit(&mut self, index: usize, text: String) {
-        let text = text.trim().to_string();
-        if text.is_empty() {
-            self.pending_toast = Some("队列消息不能为空".into());
-            return;
-        }
-        let Some(session_id) = self.active_session_id() else {
-            return;
-        };
-        let Some(service) = &self.service else {
-            return;
-        };
-        match service.commit_edit_queued(&session_id, index, text) {
-            Ok(()) => {
-                if let Some(run) = self.runs.get_mut(&session_id) {
-                    run.queue_edit = None;
-                }
-            }
-            Err(err) => {
-                self.pending_toast = Some(err);
-                if let Some(run) = self.runs.get_mut(&session_id) {
-                    run.queue_edit = None;
-                }
-            }
-        }
-    }
-
-    /// Cancels the inline edit of a queued message.
-    pub fn cancel_queue_edit(&mut self) {
-        let Some(session_id) = self.active_session_id() else {
-            return;
-        };
-        if let Some(service) = &self.service {
-            let _ = service.cancel_edit_queued(&session_id);
-        }
-        if let Some(run) = self.runs.get_mut(&session_id) {
-            run.queue_edit = None;
         }
     }
 

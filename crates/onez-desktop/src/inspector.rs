@@ -11,7 +11,7 @@ mod overview;
 mod timeline;
 
 pub(crate) use diff_view::{DiffLayout, DiffWindowState};
-pub(crate) use editor::{open_file_with_editor, open_with_system};
+pub(crate) use editor::open_path_with_editor;
 
 use crate::app::{OnezApp, RightTab};
 use crate::theme;

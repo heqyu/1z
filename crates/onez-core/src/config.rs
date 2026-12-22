@@ -70,6 +70,10 @@ pub struct AppConfig {
     pub window_width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_height: Option<u32>,
+    /// Command template for opening a file or workspace directory (`{path}`, `{file}`, `{dir}`
+    /// placeholders). Empty opens with the system default program.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub editor_command: String,
     /// Command template for opening a generated diff (`{old}`, `{new}`, `{diff}` placeholders).
     /// Empty opens the `.diff` file with the system default program.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -83,6 +87,9 @@ pub struct AppConfig {
     /// User-level task presets for Easy / Middle / High.
     #[serde(default, skip_serializing_if = "TaskPresets::is_empty")]
     pub presets: TaskPresets,
+    /// User-level model overrides for read-only subagent specializations (`subagent.review`).
+    #[serde(default, skip_serializing_if = "SubagentConfig::is_empty")]
+    pub subagent: SubagentConfig,
     /// The user's role and scope of responsibility, rendered into the collab prompt.
     /// `<workspace>/.1z/role.md` takes precedence when present.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -161,10 +168,12 @@ impl Default for AppConfig {
             inspector_width: None,
             window_width: None,
             window_height: None,
+            editor_command: String::new(),
             diff_command: String::new(),
             show_process: false,
             shortcuts: ShortcutConfig::default(),
             presets: TaskPresets::default(),
+            subagent: SubagentConfig::default(),
             role: String::new(),
             last_mode: WorkMode::default(),
         }
@@ -658,6 +667,24 @@ impl AppConfig {
             ThinkingLevel::parse(value)
                 .is_some_and(|level| info.thinking_levels.contains(&level))
         });
+        if let Some(review_model) = self.subagent.review.model.as_deref() {
+            if review_model.starts_with(&format!("{id}/")) {
+                match catalog.iter().find(|m| m.key() == review_model) {
+                    Some(info) => {
+                        if self.subagent.review.thinking_level.as_deref().is_some_and(|lvl| {
+                            !parse_thinking_level(lvl)
+                                .is_some_and(|level| info.thinking_levels.contains(&level))
+                        }) {
+                            self.subagent.review.thinking_level = None;
+                        }
+                    }
+                    None => {
+                        self.subagent.review.model = None;
+                        self.subagent.review.thinking_level = None;
+                    }
+                }
+            }
+        }
         // Select the provider's first model when the current selection is empty or stale.
         let selected_ok = self
             .default_provider
@@ -712,6 +739,16 @@ impl AppConfig {
         if self.default_provider.as_deref() == Some(id) {
             self.default_provider = None;
             self.default_model = None;
+        }
+        if self
+            .subagent
+            .review
+            .model
+            .as_deref()
+            .is_some_and(|model| model.starts_with(&format!("{id}/")))
+        {
+            self.subagent.review.model = None;
+            self.subagent.review.thinking_level = None;
         }
     }
 
@@ -1131,6 +1168,47 @@ impl TaskPresets {
             PresetLevel::Middle => &self.middle,
             PresetLevel::High => &self.high,
         }
+    }
+}
+
+/// Model and thinking-level override for one read-only subagent specialization.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubagentModelConfig {
+    /// Model key (`provider/model`) or bare model id; empty inherits the parent session model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Thinking level such as `"off"`, `"medium"`, `"high"` or a provider-native label;
+    /// empty uses the resolved model's saved/default thinking level (or parent's when inheriting).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
+}
+
+impl SubagentModelConfig {
+    pub fn is_empty(&self) -> bool {
+        self.model
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+            && self
+                .thinking_level
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty())
+    }
+}
+
+/// User-level model overrides for read-only subagent specializations (`~/.1z/config.json` under
+/// `subagent`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubagentConfig {
+    /// Fixed default model and thinking level for `kind: "review"` subagents.
+    #[serde(default, skip_serializing_if = "SubagentModelConfig::is_empty")]
+    pub review: SubagentModelConfig,
+}
+
+impl SubagentConfig {
+    pub fn is_empty(&self) -> bool {
+        self.review.is_empty()
     }
 }
 
@@ -1568,5 +1646,47 @@ mod tests {
         assert!(catalog.iter().all(|m| m.provider == "copilot"));
         assert_eq!(provider_ids(&config.models), vec!["copilot".to_string()]);
         assert_eq!(config.resolve().unwrap().model.id, "gpt-6.2-sol");
+    }
+
+    #[test]
+    fn subagent_review_config_omits_when_empty_and_cleans_up_with_provider_changes() {
+        let mut config = AppConfig::default();
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(!json.contains("\"subagent\""));
+
+        config
+            .upsert_provider(&provider(
+                "review-gw",
+                vec![
+                    model("reviewer-pro", "256K", "off,high,max"),
+                    model("other", "128K", "off"),
+                ],
+            ))
+            .unwrap();
+        config.subagent.review.model = Some("review-gw/reviewer-pro".into());
+        config.subagent.review.thinking_level = Some("max".into());
+        let encoded = serde_json::to_string(&config).unwrap();
+        let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.subagent.review, config.subagent.review);
+
+        // Removing the `max` thinking level drops the incompatible review thinking choice.
+        config
+            .upsert_provider(&provider(
+                "review-gw",
+                vec![
+                    model("reviewer-pro", "256K", "off,high"),
+                    model("other", "128K", "off"),
+                ],
+            ))
+            .unwrap();
+        assert_eq!(
+            config.subagent.review.model.as_deref(),
+            Some("review-gw/reviewer-pro")
+        );
+        assert_eq!(config.subagent.review.thinking_level, None);
+
+        // Removing the provider clears the review model reference cleanly.
+        config.remove_provider("review-gw");
+        assert!(config.subagent.is_empty());
     }
 }

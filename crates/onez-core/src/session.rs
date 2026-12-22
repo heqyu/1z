@@ -4,7 +4,7 @@
 //! reopened, continued and forked. Forking from a user message copies the history before that
 //! message into a new session and re-runs the message there.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -54,9 +54,10 @@ pub struct Session {
     /// Source session when this session was forked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
-    /// Global MCP server ids disabled for this session only.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disabled_mcps: Vec<String>,
+    /// Per-session MCP server overrides (`server_id -> enabled`), taking precedence over
+    /// CodeBuddy's global `disabled` flag.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mcp_overrides: BTreeMap<String, bool>,
     /// Skill names disabled for this session only (excluded from the model prompt).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<String>,
@@ -241,7 +242,7 @@ impl Session {
             messages: Vec::new(),
             payload_ids: Vec::new(),
             parent_id: None,
-            disabled_mcps: Vec::new(),
+            mcp_overrides: BTreeMap::new(),
             disabled_skills: Vec::new(),
             goal: None,
             tags: Vec::new(),
@@ -359,6 +360,17 @@ pub const SESSION_TAGS: [SessionTag; 7] = [
         color: 0x8b5cf6,
     },
 ];
+
+/// Preset tag count and automatic cleanup threshold for untagged inactive sessions.
+pub const STALE_UNTAGGED_SESSION_DAYS: i64 = 30;
+pub const STALE_UNTAGGED_SESSION_MAX_AGE_MS: i64 =
+    STALE_UNTAGGED_SESSION_DAYS * 24 * 60 * 60 * 1000;
+
+/// Returns whether a session carries at least one recognized preset tag.
+pub fn has_valid_tag(tags: &[String]) -> bool {
+    tags.iter()
+        .any(|id| SESSION_TAGS.iter().any(|tag| tag.id == id))
+}
 
 /// Extracts plain text from a user message.
 pub fn user_message_text(message: &UserMessage) -> String {
@@ -686,7 +698,7 @@ fn fork_meta(source: &Session) -> Session {
         messages: Vec::new(),
         payload_ids: Vec::new(),
         parent_id: Some(source.id.clone()),
-        disabled_mcps: source.disabled_mcps.clone(),
+        mcp_overrides: source.mcp_overrides.clone(),
         disabled_skills: source.disabled_skills.clone(),
         goal: source.goal.clone(),
         tags: Vec::new(),
@@ -910,7 +922,7 @@ fn open_connection(path: &Path) -> Connection {
              updated_at INTEGER NOT NULL,
              model TEXT,
              parent_id TEXT,
-             disabled_mcps TEXT NOT NULL DEFAULT '[]',
+             mcp_overrides TEXT NOT NULL DEFAULT '{}',
              disabled_skills TEXT NOT NULL DEFAULT '[]',
              goal TEXT,
              model_config TEXT NOT NULL DEFAULT '{}',
@@ -997,6 +1009,22 @@ fn open_connection(path: &Path) -> Connection {
             [],
         );
     }
+    let has_mcp_overrides = conn
+        .prepare("PRAGMA table_info(sessions)")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .map(|rows| {
+                    rows.filter_map(Result::ok)
+                        .any(|name| name == "mcp_overrides")
+                })
+        })
+        .unwrap_or(false);
+    if !has_mcp_overrides {
+        let _ = conn.execute(
+            "ALTER TABLE sessions ADD COLUMN mcp_overrides TEXT NOT NULL DEFAULT '{}'",
+            [],
+        );
+    }
     conn
 }
 
@@ -1004,7 +1032,7 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
     let mut stmt = conn
         .prepare(
             "SELECT id, title, workspace, created_at, updated_at, model, parent_id,
-                    disabled_mcps, disabled_skills, goal, trace, model_config, tags,
+                    mcp_overrides, disabled_skills, goal, trace, model_config, tags,
                     mode, mode_state, todos
              FROM sessions WHERE id = ?1",
         )
@@ -1040,7 +1068,7 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         updated_at,
         model,
         parent_id,
-        disabled_mcps,
+        mcp_overrides,
         disabled_skills,
         goal,
         trace,
@@ -1064,7 +1092,7 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         messages: Vec::new(),
         payload_ids: Vec::new(),
         parent_id,
-        disabled_mcps: serde_json::from_str(&disabled_mcps).unwrap_or_default(),
+        mcp_overrides: serde_json::from_str(&mcp_overrides).unwrap_or_default(),
         disabled_skills: serde_json::from_str(&disabled_skills).unwrap_or_default(),
         goal,
         tags: serde_json::from_str(&tags).unwrap_or_default(),
@@ -1080,7 +1108,7 @@ fn write_session_row(
     session: &Session,
     message_count: usize,
 ) -> Result<(), String> {
-    let disabled_mcps = serde_json::to_string(&session.disabled_mcps)
+    let mcp_overrides = serde_json::to_string(&session.mcp_overrides)
         .map_err(|err| format!("无法序列化会话：{err}"))?;
     let disabled_skills = serde_json::to_string(&session.disabled_skills)
         .map_err(|err| format!("无法序列化会话：{err}"))?;
@@ -1096,7 +1124,7 @@ fn write_session_row(
         .map_err(|err| format!("无法序列化会话任务清单：{err}"))?;
     tx.execute(
         "INSERT INTO sessions (id, title, workspace, created_at, updated_at, model, parent_id,
-                               disabled_mcps, disabled_skills, goal, trace, model_config,
+                               mcp_overrides, disabled_skills, goal, trace, model_config,
                                tags, message_count, mode, mode_state, todos)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
          ON CONFLICT(id) DO UPDATE SET
@@ -1106,7 +1134,7 @@ fn write_session_row(
              updated_at = excluded.updated_at,
              model = excluded.model,
              parent_id = excluded.parent_id,
-             disabled_mcps = excluded.disabled_mcps,
+             mcp_overrides = excluded.mcp_overrides,
              disabled_skills = excluded.disabled_skills,
              goal = excluded.goal,
              trace = excluded.trace,
@@ -1124,7 +1152,7 @@ fn write_session_row(
             session.updated_at,
             session.model,
             session.parent_id,
-            disabled_mcps,
+            mcp_overrides,
             disabled_skills,
             session.goal,
             trace,
@@ -1509,6 +1537,55 @@ impl SessionStore {
         recovered
     }
 
+    /// Removes untagged sessions whose last activity is strictly older than `max_age_ms` relative
+    /// to `now_ms`, along with their per-session scratch directories. Tagged sessions are always
+    /// kept regardless of age. Returns how many sessions were deleted.
+    pub fn prune_stale_untagged(&self, now_ms: i64, max_age_ms: i64) -> usize {
+        if max_age_ms < 0 {
+            return 0;
+        }
+        let stale_ids: Vec<String> = {
+            let conn = self.lock();
+            let Ok(mut stmt) =
+                conn.prepare("SELECT id, updated_at, created_at, tags FROM sessions")
+            else {
+                return 0;
+            };
+            let Ok(rows) = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            }) else {
+                return 0;
+            };
+            rows.filter_map(Result::ok)
+                .filter_map(|(id, updated_at, created_at, tags_json)| {
+                    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+                    if has_valid_tag(&tags) {
+                        return None;
+                    }
+                    let last_active = if updated_at > 0 {
+                        updated_at
+                    } else {
+                        created_at
+                    };
+                    (last_active > 0 && now_ms.saturating_sub(last_active) > max_age_ms)
+                        .then_some(id)
+                })
+                .collect()
+        };
+        let mut deleted = 0;
+        for id in stale_ids {
+            if self.delete_with_tmp(&id).is_ok() {
+                deleted += 1;
+            }
+        }
+        deleted
+    }
+
     fn fork_impl(
         &self,
         source_id: &str,
@@ -1794,7 +1871,8 @@ mod tests {
     fn fork_copies_history_before_the_user_message() {
         let mut session = Session::new(Path::new("E:/proj"));
         session.ensure_title("First question");
-        session.disabled_mcps = vec!["browser".into()];
+        session.mcp_overrides.insert("browser".into(), false);
+        session.mcp_overrides.insert("debug".into(), true);
         session.messages.push(user("First question"));
         session.messages.push(assistant("First answer"));
         session.messages.push(user("Second question"));
@@ -1807,7 +1885,7 @@ mod tests {
         assert_eq!(forked.messages.len(), 2);
         assert_eq!(forked.parent_id.as_deref(), Some(session.id.as_str()));
         assert_eq!(forked.title, format!("First question{FORK_SUFFIX}"));
-        assert_eq!(forked.disabled_mcps, vec!["browser".to_string()]);
+        assert_eq!(forked.mcp_overrides, session.mcp_overrides);
         assert_ne!(forked.id, session.id);
 
         // Forking at index 0 starts an empty branch.
@@ -2421,6 +2499,73 @@ mod tests {
         // Rewinding to 0 clears todos completely.
         store.rewind_session(&mut rewound, 0).unwrap();
         assert!(rewound.todos.is_empty());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn prune_stale_untagged_removes_only_old_untagged_sessions() {
+        let dir = std::env::temp_dir().join(crate::util::new_id("1z-prune-stale-untagged"));
+        let workspace = dir.join("ws");
+        fs::create_dir_all(&workspace).unwrap();
+        let store = SessionStore::at(&dir);
+
+        let now = 2_000_000_000_000_i64;
+        let day_ms = 24 * 60 * 60 * 1000_i64;
+
+        let mut old_untagged = Session::new(&workspace);
+        old_untagged.title = "Old untagged".into();
+        store.save(&mut old_untagged).unwrap();
+
+        let mut old_tagged = Session::new(&workspace);
+        old_tagged.title = "Old tagged".into();
+        old_tagged.tags = vec!["red".into()];
+        store.save(&mut old_tagged).unwrap();
+
+        let mut boundary_untagged = Session::new(&workspace);
+        boundary_untagged.title = "Exact 30d untagged".into();
+        store.save(&mut boundary_untagged).unwrap();
+
+        let mut recent_untagged = Session::new(&workspace);
+        recent_untagged.title = "Recent untagged".into();
+        store.save(&mut recent_untagged).unwrap();
+
+        // Create a per-session scratch directory for the stale untagged session.
+        let tmp_dir = workspace.join(crate::prompt::session_tmp_dir(&old_untagged.id));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        fs::write(tmp_dir.join("note.txt"), "scratch").unwrap();
+
+        {
+            let conn = store.lock();
+            conn.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now - 31 * day_ms, old_untagged.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now - 45 * day_ms, old_tagged.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now - STALE_UNTAGGED_SESSION_MAX_AGE_MS, boundary_untagged.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now - 5 * day_ms, recent_untagged.id],
+            )
+            .unwrap();
+        }
+
+        let deleted = store.prune_stale_untagged(now, STALE_UNTAGGED_SESSION_MAX_AGE_MS);
+        assert_eq!(deleted, 1);
+        assert!(store.load(&old_untagged.id).is_none());
+        assert!(!tmp_dir.exists());
+        assert!(store.load(&old_tagged.id).is_some());
+        assert!(store.load(&boundary_untagged.id).is_some());
+        assert!(store.load(&recent_untagged.id).is_some());
 
         let _ = fs::remove_dir_all(dir);
     }

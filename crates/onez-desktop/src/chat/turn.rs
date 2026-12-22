@@ -243,7 +243,7 @@ impl OnezApp {
                                         continue;
                                     }
                                     if let Some(line) = plain_narration(&text.text) {
-                                        ui.container(Style::row().w_fill().pl(26).pr(8).py(3))
+                                        ui.container(Style::column().w_fill().pl(26).pr(8).py(3))
                                             .children(|ui| {
                                                 ui.text(line)
                                                     .text_sm()

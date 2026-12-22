@@ -19,26 +19,21 @@ impl OnezApp {
         let mut cancel_edit = false;
         let mut remove_image: Option<usize> = None;
 
-        // Enter: send when idle, append to the queue or interrupt-and-send when running.
+        // Enter: send when idle, or steer into the running turn while active.
         let composing = !ui.input().preedit.is_empty();
         if !composing && ui.input().keys.contains(&Key::Enter) {
             let ctrl = ui.input().command;
             let shift = ui.input().shift;
-            if running {
-                let has_any = !self.input.trim().is_empty() || !self.pending_images.is_empty();
-                if ctrl {
-                    if ui.take_key(Key::Enter) && has_any {
-                        self.interrupt_and_send(ui);
-                    }
-                } else if !shift && ui.take_key(Key::Enter) && has_any {
-                    self.append_queue(ui);
-                }
-            } else if !shift
+            if !shift
                 && !ctrl
                 && ui.take_key(Key::Enter)
                 && (!self.input.trim().is_empty() || !self.pending_images.is_empty())
             {
-                self.send_current(ui);
+                if running {
+                    self.steer_current(ui);
+                } else {
+                    self.send_current(ui);
+                }
             }
         }
 
@@ -172,10 +167,11 @@ impl OnezApp {
                         }
                     });
                 self.input = input;
-                ui.row()
+                ui.flow()
                     .w_fill()
                     .items_center()
                     .justify_between()
+                    .gap(6)
                     .px(10)
                     .pb(9)
                     .pt(2)
@@ -230,27 +226,15 @@ impl OnezApp {
                                 let has_text = !self.input.trim().is_empty();
                                 if has_text
                                     && ui
-                                        .button("追加")
-                                        .icon(IconName::Send)
-                                        .icon_only()
-                                        .outline()
-                                        .small()
-                                        .tooltip("加入队列，本轮结束后自动发送 (Enter)")
-                                        .clicked()
-                                {
-                                    self.append_queue(ui);
-                                }
-                                if has_text
-                                    && ui
-                                        .button("中断发送")
+                                        .button("发送")
                                         .icon(IconName::ArrowUp)
                                         .icon_only()
-                                        .outline()
+                                        .primary()
                                         .small()
-                                        .tooltip("中断当前输出并立即发送此消息 (Ctrl+Enter)")
+                                        .tooltip("追加到当前对话，不中断输出 (Enter)")
                                         .clicked()
                                 {
-                                    self.interrupt_and_send(ui);
+                                    self.steer_current(ui);
                                 }
                                 if ui
                                     .button("停止")

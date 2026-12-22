@@ -278,7 +278,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ts = now_ms();
     let mut active = onez_core::Session::new(&project);
     active.title = "分析工程代码结构".into();
-    active.disabled_mcps = vec!["browser".into()];
+    active.mcp_overrides.insert("browser".into(), false);
     active.created_at = ts - 3 * 3600 * 1000;
     active.updated_at = ts - 120 * 1000;
     active.model = Some("deepseek/deepseek-chat".into());
@@ -320,7 +320,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assistant(
             "deepseek-chat",
             ts - 540_000,
-            vec![Content::text("### 模块如何协作\n\n1. **界面层**：`OnezApp` 收集输入并调用 `AgentService`，通过 `UiEvent` 接收流式事件。\n2. **运行服务**：在 Tokio 运行时中驱动 pi-rust 的 `Agent`，支持排队追加消息、中断并发送以及停止。\n3. **扩展能力**：`skills` 与 `memory` 按用户级 / 项目级加载，每轮对话前重新组装系统提示词。\n\n已同步更新 `README.md` 的结构说明。接下来可以继续补充各模块的职责细节。")],
+            vec![Content::text("### 模块如何协作\n\n1. **界面层**：`OnezApp` 收集输入并调用 `AgentService`，通过 `UiEvent` 接收流式事件。\n2. **运行服务**：在 Tokio 运行时中驱动 pi-rust 的 `Agent`，支持运行中直接 Steer 追加消息以及停止。\n3. **扩展能力**：`skills` 与 `memory` 按用户级 / 项目级加载，每轮对话前重新组装系统提示词。\n\n已同步更新 `README.md` 的结构说明。接下来可以继续补充各模块的职责细节。")],
         ),
         user("把 README 的运行说明补全，并给出最小启动命令。", ts - 400_000),
         assistant(
@@ -555,7 +555,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.right_tab = RightTab::Overview;
 
     // 05: a turn in progress: "执行中 12s" header with the streaming answer below, plus a
-    // queued follow-up in the composer.
+    // pending steered follow-up waiting to be injected.
     if let Some(session) = app.session.as_mut() {
         session.messages.push(user(
             "把刚才提到的模块协作关系整理成一张流程图",
@@ -564,8 +564,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     app.input = "顺便在 README 里补一段架构说明".into();
     let mut run = RunUi::default();
-    run.queue = vec!["再补充一段 README 运行说明".into()];
-    run.queue_open = true;
+    run.pending_steers = vec![user("再补充一段 README 运行说明", ts - 2_000)];
     let mut streaming = AssistantMessage::empty(
         Api::OpenaiCompletions,
         "deepseek",

@@ -70,8 +70,16 @@ fn session_tag_dots(ui: &mut Ui, tag_colors: &[cpui::Color]) {
                 .rounded(4)
                 .bg(*color),
         )
+        .layout_priority(1.0)
         .children(|_| {});
     }
+}
+
+/// Which collapsible sidebar group a pinned header toggles when clicked.
+#[derive(Clone)]
+enum SidebarHeaderTarget {
+    Workspace(String),
+    TimeBucket(String),
 }
 
 /// A group header inside the conversation list, used to pin the active group at the top while
@@ -80,8 +88,7 @@ struct SidebarHeader {
     rect: Rect,
     title: String,
     count: usize,
-    workspace: Option<String>,
-    dot: Option<Color>,
+    target: SidebarHeaderTarget,
     is_current: bool,
     expanded: bool,
 }
@@ -246,21 +253,29 @@ impl OnezApp {
                     sticky_header_overlay(ui, &t, bg, &scroll, &sticky_headers)
                 }
                 SidebarMode::ByTag => {
-                    let (_, scroll) = ui
-                        .scroll()
+                    ui.scroll()
                         .fill()
                         .px(8)
                         .pb(8)
                         .gap(2)
-                        .children_with_response(|ui| {
-                            self.tag_group(ui, &mut sticky_headers);
+                        .children(|ui| {
+                            self.tag_group(ui);
                         });
-                    sticky_header_overlay(ui, &t, bg, &scroll, &sticky_headers)
+                    None
                 }
             };
-            if let Some(ws) = sticky_clicked {
-                if !self.expanded_ws.remove(&ws) {
-                    self.expanded_ws.insert(ws);
+            if let Some(target) = sticky_clicked {
+                match target {
+                    SidebarHeaderTarget::Workspace(ws) => {
+                        if !self.expanded_ws.remove(&ws) {
+                            self.expanded_ws.insert(ws);
+                        }
+                    }
+                    SidebarHeaderTarget::TimeBucket(bucket) => {
+                        if !self.collapsed_time_buckets.remove(&bucket) {
+                            self.collapsed_time_buckets.insert(bucket);
+                        }
+                    }
                 }
             }
 
@@ -362,6 +377,10 @@ impl OnezApp {
                 }
             });
             ui.menu_separator();
+            if ui.menu_item("复制对话 ID").icon(IconName::Copy).clicked() {
+                ui.copy_text(&summary.id);
+                ui.toast("已复制对话 ID");
+            }
             if ui.menu_item("重命名").icon(IconName::Edit).clicked() {
                 action = Some(SessionRowAction::Rename);
             }
@@ -373,85 +392,82 @@ impl OnezApp {
     }
 
     fn time_group(&mut self, ui: &mut Ui, headers: &mut Vec<SidebarHeader>) {
+        let t = ui.theme();
         let mut sessions = self.summaries.clone();
-        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        sessions.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
         let active_id = self.session.as_ref().map(|session| session.id.clone());
         let buckets = ["今天", "昨天", "近 7 天", "更早"];
         let mut open_id: Option<String> = None;
         let mut pending_actions: Vec<(String, SessionRowAction)> = Vec::new();
 
         for bucket in buckets {
-            let items: Vec<_> = sessions
+            let items: Vec<&SessionSummary> = sessions
                 .iter()
                 .filter(|summary| util::time_bucket_label(summary.updated_at) == bucket)
                 .collect();
             if items.is_empty() {
                 continue;
             }
+            let expanded = !self.collapsed_time_buckets.contains(bucket);
             let (_, header) = ui
-                .container(Style::row().w_fill().px(8).pt(8).pb(4))
+                .container(
+                    Style::row()
+                        .w_fill()
+                        .h(32)
+                        .px(8)
+                        .gap(7)
+                        .items_center()
+                        .rounded(8)
+                        .bg(theme::transparent()),
+                )
+                .hover(|s| s.bg(t.muted))
                 .children_with_response(|ui| {
-                    ui.text(bucket)
-                        .text_size(11.5)
-                        .muted()
-                        .font_medium();
+                    ui.icon(IconName::Clock)
+                        .size(14)
+                        .text_color(t.muted_foreground);
+                    ui.text(bucket).text_size(13.0).font_medium().truncate();
                     ui.spacer();
                     ui.text(format_args!("{}", items.len()))
                         .text_size(10.5)
                         .muted();
+                    ui.icon(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(13)
+                    .text_color(t.muted_foreground);
                 });
+            if header.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            if header.clicked() {
+                if expanded {
+                    self.collapsed_time_buckets.insert(bucket.to_string());
+                } else {
+                    self.collapsed_time_buckets.remove(bucket);
+                }
+            }
             headers.push(SidebarHeader {
                 rect: header.rect(),
                 title: bucket.to_string(),
                 count: items.len(),
-                workspace: None,
-                dot: None,
+                target: SidebarHeaderTarget::TimeBucket(bucket.to_string()),
                 is_current: false,
-                expanded: true,
+                expanded: !self.collapsed_time_buckets.contains(bucket),
             });
-            for summary in items {
-                let selected = active_id.as_deref() == Some(summary.id.as_str());
-                let status = self.session_status(&summary.id);
-                let workspace_name = PathBuf::from(&summary.workspace)
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| summary.workspace.clone());
-                let tag_dots: Vec<cpui::Color> = summary
-                    .tags
-                    .iter()
-                    .map(|tag| Self::session_tag_color(tag))
-                    .collect();
-                let row = widgets::clickable_row_sized(ui, selected, 44.0, |ui| {
-                    let t = ui.theme();
-                    ui.column().w_fill().gap(2).children(|ui| {
-                        ui.row().w_fill().items_center().gap(5).children(|ui| {
-                            session_tag_dots(ui, &tag_dots);
-                            ui.text(&summary.title)
-                                .text_size(13.0)
-                                .text_color(t.foreground)
-                                .w_fill()
-                                .truncate();
-                            session_status_or_time(ui, status, summary.updated_at);
-                        });
-                        ui.row().w_fill().items_center().gap(4).children(|ui| {
-                            ui.icon(IconName::Folder)
-                                .size(11)
-                                .text_color(t.muted_foreground);
-                            ui.text(workspace_name)
-                                .text_size(10.5)
-                                .muted()
-                                .truncate();
-                        });
-                    });
-                });
-                if let Some(action) = self.session_row_menu(ui, &row, summary) {
-                    pending_actions.push((summary.id.clone(), action));
-                }
-                if row.clicked() {
-                    open_id = Some(summary.id.clone());
-                }
+            if !expanded {
+                continue;
             }
+            ui.column().w_fill().gap(1).pl(12).pt(1).children(|ui| {
+                self.session_rows_with_workspace(
+                    ui,
+                    &items,
+                    active_id.as_deref(),
+                    &mut open_id,
+                    &mut pending_actions,
+                );
+            });
         }
         if let Some(id) = open_id {
             self.open_session(&id);
@@ -461,94 +477,40 @@ impl OnezApp {
         }
     }
 
-    /// Tag grouping: the seven preset colors as sticky sections; untagged sessions are listed
-    /// under「未标记」at the end.
-    fn tag_group(&mut self, ui: &mut Ui, headers: &mut Vec<SidebarHeader>) {
-        let mut sessions = self.summaries.clone();
-        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    /// Tag view: shows only tagged sessions as a flat list sorted by preset tag order (and most
+    /// recently updated within the same tag combination), without per-tag section headers.
+    fn tag_group(&mut self, ui: &mut Ui) {
+        let mut sessions: Vec<SessionSummary> = self
+            .summaries
+            .iter()
+            .filter(|summary| !tag_sort_key(&summary.tags).is_empty())
+            .cloned()
+            .collect();
+        sessions.sort_by(|a, b| {
+            tag_sort_key(&a.tags)
+                .cmp(&tag_sort_key(&b.tags))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        if sessions.is_empty() {
+            ui.container(Style::row().w_fill().px(10).py(12))
+                .children(|ui| {
+                    ui.text("暂无已标记的会话，右键会话可添加标签")
+                        .text_size(11.5)
+                        .muted();
+                });
+            return;
+        }
         let active_id = self.session.as_ref().map(|session| session.id.clone());
         let mut open_id: Option<String> = None;
         let mut pending_actions: Vec<(String, SessionRowAction)> = Vec::new();
-
-        for tag in SESSION_TAGS {
-            let items: Vec<&SessionSummary> = sessions
-                .iter()
-                .filter(|summary| summary.tags.iter().any(|id| id == tag.id))
-                .collect();
-            if items.is_empty() {
-                continue;
-            }
-            let color = Color::hex(tag.color);
-            let (_, header) = ui
-                .container(Style::row().w_fill().px(8).pt(8).pb(4).gap(6).items_center())
-                .children_with_response(|ui| {
-                    ui.container(Style::default().w(7).h(7).rounded(4).bg(color))
-                        .children(|_| {});
-                    ui.text(tag.name)
-                        .text_size(11.5)
-                        .muted()
-                        .font_medium();
-                    ui.spacer();
-                    ui.text(format_args!("{}", items.len()))
-                        .text_size(10.5)
-                        .muted();
-                });
-            headers.push(SidebarHeader {
-                rect: header.rect(),
-                title: tag.name.to_string(),
-                count: items.len(),
-                workspace: None,
-                dot: Some(color),
-                is_current: false,
-                expanded: true,
-            });
-            self.tagged_session_rows(
-                ui,
-                &items,
-                active_id.as_deref(),
-                &mut open_id,
-                &mut pending_actions,
-            );
-        }
-        let untagged: Vec<&SessionSummary> = sessions
-            .iter()
-            .filter(|summary| {
-                summary
-                    .tags
-                    .iter()
-                    .all(|id| Self::session_tag(id).is_none())
-            })
-            .collect();
-        if !untagged.is_empty() {
-            let (_, header) = ui
-                .container(Style::row().w_fill().px(8).pt(8).pb(4))
-                .children_with_response(|ui| {
-                    ui.text("未标记")
-                        .text_size(11.5)
-                        .muted()
-                        .font_medium();
-                    ui.spacer();
-                    ui.text(format_args!("{}", untagged.len()))
-                        .text_size(10.5)
-                        .muted();
-                });
-            headers.push(SidebarHeader {
-                rect: header.rect(),
-                title: "未标记".to_string(),
-                count: untagged.len(),
-                workspace: None,
-                dot: None,
-                is_current: false,
-                expanded: true,
-            });
-            self.tagged_session_rows(
-                ui,
-                &untagged,
-                active_id.as_deref(),
-                &mut open_id,
-                &mut pending_actions,
-            );
-        }
+        let items: Vec<&SessionSummary> = sessions.iter().collect();
+        self.session_rows_with_workspace(
+            ui,
+            &items,
+            active_id.as_deref(),
+            &mut open_id,
+            &mut pending_actions,
+        );
         if let Some(id) = open_id {
             self.open_session(&id);
         }
@@ -557,9 +519,9 @@ impl OnezApp {
         }
     }
 
-    /// Rows of one tag section (or the untagged section). The row layout matches the time view:
-    /// title with status/time, then the workspace name underneath.
-    fn tagged_session_rows(
+    /// Session rows used by the time and tag views: tag dots, title and status/time on the first
+    /// line, workspace name underneath.
+    fn session_rows_with_workspace(
         &mut self,
         ui: &mut Ui,
         items: &[&SessionSummary],
@@ -575,10 +537,16 @@ impl OnezApp {
                 .map(|name| name.to_string_lossy().to_string())
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| summary.workspace.clone());
+            let tag_dots: Vec<cpui::Color> = summary
+                .tags
+                .iter()
+                .filter_map(|tag| Self::session_tag(tag).map(|item| Color::hex(item.color)))
+                .collect();
             let row = widgets::clickable_row_sized(ui, selected, 44.0, |ui| {
                 let t = ui.theme();
                 ui.column().w_fill().gap(2).children(|ui| {
                     ui.row().w_fill().items_center().gap(5).children(|ui| {
+                        session_tag_dots(ui, &tag_dots);
                         ui.text(&summary.title)
                             .text_size(13.0)
                             .text_color(t.foreground)
@@ -687,31 +655,44 @@ impl OnezApp {
                 self.expanded_ws.insert(ws.to_string());
             }
         }
+        let mut open_in_editor = false;
         let mut make_current = false;
         let mut remove = false;
         let locked = self.workspace_locked();
         let can_set_current = !locked && !is_current;
         let can_remove = !locked || !is_current;
-        if can_set_current || can_remove {
-            ui.context_menu(&header).children(|ui| {
-                if can_set_current
-                    && ui
-                        .menu_item("设为当前工作区")
-                        .icon(IconName::FolderOpen)
-                        .clicked()
-                {
-                    make_current = true;
-                }
-                if can_remove
-                    && ui
-                        .menu_item("移除工作区")
-                        .icon(IconName::Trash)
-                        .danger()
-                        .clicked()
-                {
-                    remove = true;
-                }
-            });
+        ui.context_menu(&header).children(|ui| {
+            if ui
+                .menu_item("在编辑器中打开")
+                .icon(IconName::ExternalLink)
+                .clicked()
+            {
+                open_in_editor = true;
+            }
+            if can_set_current
+                && ui
+                    .menu_item("设为当前工作区")
+                    .icon(IconName::FolderOpen)
+                    .clicked()
+            {
+                make_current = true;
+            }
+            if can_remove
+                && ui
+                    .menu_item("移除工作区")
+                    .icon(IconName::Trash)
+                    .danger()
+                    .clicked()
+            {
+                remove = true;
+            }
+        });
+        if open_in_editor {
+            if let Err(err) =
+                crate::inspector::open_path_with_editor(&self.config.editor_command, &ws_path)
+            {
+                self.pending_toast = Some(format!("无法打开工作区：{err}"));
+            }
         }
         if make_current {
             self.set_workspace(ws_path.clone());
@@ -724,8 +705,7 @@ impl OnezApp {
             rect: header.rect(),
             title: name,
             count,
-            workspace: Some(ws.to_string()),
-            dot: None,
+            target: SidebarHeaderTarget::Workspace(ws.to_string()),
             is_current,
             expanded: self.expanded_ws.contains(ws),
         };
@@ -768,8 +748,8 @@ impl OnezApp {
                     ui.text(&summary.title)
                         .text_size(13.0)
                         .text_color(t.foreground)
+                        .w_fill()
                         .truncate();
-                    ui.spacer();
                     session_status_or_time(ui, status, summary.updated_at);
                 });
                 if let Some(action) = self.session_row_menu(ui, &row, summary) {
@@ -802,8 +782,21 @@ impl OnezApp {
     }
 }
 
+/// Returns the sorted `SESSION_TAGS` indices for a session's recognized preset tags, used to
+/// order tagged sessions consistently by color in the Tag tab.
+fn tag_sort_key(tags: &[String]) -> Vec<usize> {
+    let mut keys: Vec<usize> = tags
+        .iter()
+        .filter_map(|id| SESSION_TAGS.iter().position(|tag| tag.id == id))
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
 /// Right edge of a conversation row: a status indicator while the conversation is active or
-/// unread, otherwise its timestamp.
+/// unread, otherwise its timestamp. Uses higher layout priority and single-line truncation so
+/// short timestamps like「昨天」never wrap vertically when the title is long.
 fn session_status_or_time(ui: &mut Ui, status: Option<SessionStatus>, updated_at: i64) {
     let t = ui.theme();
     match status {
@@ -811,13 +804,15 @@ fn session_status_or_time(ui: &mut Ui, status: Option<SessionStatus>, updated_at
         Some(SessionStatus::Running) => {
             ui.spinner()
                 .size(10)
-                .aria_label(SessionStatus::Running.label());
+                .aria_label(SessionStatus::Running.label())
+                .layout_priority(1.0);
         }
         Some(SessionStatus::Waiting) => {
             ui.icon(IconName::Hourglass)
                 .size(10)
                 .text_color(t.warning)
-                .aria_label(SessionStatus::Waiting.label());
+                .aria_label(SessionStatus::Waiting.label())
+                .layout_priority(1.0);
         }
         Some(SessionStatus::Unread) => {
             ui.canvas(5.0, 5.0)
@@ -832,12 +827,15 @@ fn session_status_or_time(ui: &mut Ui, status: Option<SessionStatus>, updated_at
             ui.icon(IconName::Warning)
                 .size(11)
                 .text_color(t.danger)
-                .aria_label(SessionStatus::Error.label());
+                .aria_label(SessionStatus::Error.label())
+                .layout_priority(1.0);
         }
         None => {
             ui.text(util::format_list_time(updated_at))
                 .text_size(10.5)
-                .muted();
+                .muted()
+                .truncate()
+                .layout_priority(1.0);
         }
     }
 }
@@ -849,7 +847,7 @@ fn sticky_header_overlay(
     bg: Color,
     scroll: &Response,
     headers: &[SidebarHeader],
-) -> Option<String> {
+) -> Option<SidebarHeaderTarget> {
     if headers.is_empty() {
         return None;
     }
@@ -867,112 +865,79 @@ fn sticky_header_overlay(
     if active.rect.y >= viewport.y - 0.5 {
         return None;
     }
-    let mut clicked: Option<String> = None;
-    let height = active.rect.h.max(30.0);
+    let mut clicked: Option<SidebarHeaderTarget> = None;
+    let height = active.rect.h.max(32.0);
     ui.overlay(Place::At(active.rect.x, viewport.y))
         .w(active.rect.w)
         .h(height)
         .bg(bg)
         .children(|ui| {
-            if let Some(ws) = &active.workspace {
-                let (_, resp) = ui
-                    .container(
-                        Style::row()
-                            .w_fill()
-                            .h(32)
-                            .px(8)
-                            .gap(7)
-                            .items_center()
-                            .rounded(8)
-                            .bg(theme::transparent()),
-                    )
-                    .hover(|s| s.bg(t.muted))
-                    .children_with_response(|ui| {
-                        ui.icon(if active.expanded {
-                            IconName::FolderOpen
-                        } else {
-                            IconName::Folder
-                        })
-                        .size(15)
-                        .text_color(if active.is_current {
-                            t.accent
-                        } else {
-                            t.muted_foreground
-                        });
-                        ui.text(&active.title)
-                            .text_size(13.0)
-                            .font_medium()
-                            .truncate();
-                        if active.is_current {
-                            ui.container(
-                                Style::default()
-                                    .w(5)
-                                    .h(5)
-                                    .rounded(3)
-                                    .bg(t.accent),
-                            )
-                            .children(|_| {});
-                        }
-                        ui.spacer();
-                        if active.count > 0 {
-                            ui.text(format_args!("{}", active.count))
-                                .text_size(10.5)
-                                .muted();
-                        }
-                        ui.icon(if active.expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(13)
-                        .text_color(t.muted_foreground);
-                    });
-                if resp.hovered() {
-                    ui.set_cursor(CursorIcon::Pointer);
-                }
-                if resp.clicked() {
-                    clicked = Some(ws.clone());
-                }
-            } else if let Some(dot) = active.dot {
-                ui.container(
+            let (_, resp) = ui
+                .container(
                     Style::row()
                         .w_fill()
-                        .h(height)
+                        .h(32)
                         .px(8)
-                        .gap(6)
-                        .items_center(),
+                        .gap(7)
+                        .items_center()
+                        .rounded(8)
+                        .bg(theme::transparent()),
                 )
-                .children(|ui| {
-                    ui.container(Style::default().w(7).h(7).rounded(4).bg(dot))
+                .hover(|s| s.bg(t.muted))
+                .children_with_response(|ui| {
+                    match &active.target {
+                        SidebarHeaderTarget::Workspace(_) => {
+                            ui.icon(if active.expanded {
+                                IconName::FolderOpen
+                            } else {
+                                IconName::Folder
+                            })
+                            .size(15)
+                            .text_color(if active.is_current {
+                                t.accent
+                            } else {
+                                t.muted_foreground
+                            });
+                        }
+                        SidebarHeaderTarget::TimeBucket(_) => {
+                            ui.icon(IconName::Clock)
+                                .size(14)
+                                .text_color(t.muted_foreground);
+                        }
+                    }
+                    ui.text(&active.title)
+                        .text_size(13.0)
+                        .font_medium()
+                        .truncate();
+                    if active.is_current {
+                        ui.container(
+                            Style::default()
+                                .w(5)
+                                .h(5)
+                                .rounded(3)
+                                .bg(t.accent),
+                        )
                         .children(|_| {});
-                    ui.text(&active.title)
-                        .text_size(11.5)
-                        .muted()
-                        .font_medium();
+                    }
                     ui.spacer();
-                    ui.text(format_args!("{}", active.count))
-                        .text_size(10.5)
-                        .muted();
+                    if active.count > 0 {
+                        ui.text(format_args!("{}", active.count))
+                            .text_size(10.5)
+                            .muted();
+                    }
+                    ui.icon(if active.expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(13)
+                    .text_color(t.muted_foreground);
                 });
-            } else {
-                ui.container(
-                    Style::row()
-                        .w_fill()
-                        .h(height)
-                        .px(8)
-                        .gap(6)
-                        .items_center(),
-                )
-                .children(|ui| {
-                    ui.text(&active.title)
-                        .text_size(11.5)
-                        .muted()
-                        .font_medium();
-                    ui.spacer();
-                    ui.text(format_args!("{}", active.count))
-                        .text_size(10.5)
-                        .muted();
-                });
+            if resp.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            if resp.clicked() {
+                clicked = Some(active.target.clone());
             }
         });
     clicked

@@ -1157,12 +1157,12 @@ fn user_texts(app: &OnezApp) -> Vec<String> {
 }
 
 #[test]
-fn running_session_appends_to_the_queue_without_interrupting() {
-    let (root, paths) = setup("queue-ui", false);
+fn running_session_steers_message_directly_without_interrupting() {
+    let (root, paths) = setup("steer-ui", false);
     let script = FauxScript::new()
-        .with_tokens_per_second(80.0)
+        .with_tokens_per_second(30.0)
         .with_text("streaming words ".repeat(10))
-        .with_text("SECOND REPLY");
+        .with_text("STEERED REPLY");
     let mut harness = Harness::with(
         Setup::new().size(1280, 820),
         app_with_faux(paths, script),
@@ -1174,9 +1174,7 @@ fn running_session_appends_to_the_queue_without_interrupting() {
 
     // Wait until the assistant is streaming.
     let streaming = pump(&mut harness, Duration::from_secs(10), |app| {
-        app.runs
-            .values()
-            .any(|run| run.streaming.is_some())
+        app.runs.values().any(|run| run.streaming.is_some())
     });
     assert!(streaming, "the first turn should start streaming");
     assert_eq!(
@@ -1187,25 +1185,35 @@ fn running_session_appends_to_the_queue_without_interrupting() {
     assert!(harness.app.active_running());
     // While running with an empty composer, only the stop button is offered.
     assert!(harness.find(Role::Button, "停止").is_some());
+    assert!(harness.find(Role::Button, "发送").is_none());
+    assert!(harness.find(Role::Button, "中断发送").is_none());
     assert!(harness.find(Role::Button, "追加").is_none());
 
-    // Type a follow-up; the queue and interrupt controls appear.
+    // Typing while running offers a direct send button (no queue card or interrupt button).
     harness.click(Role::MultilineTextInput, "输入消息");
-    harness.type_text("second prompt");
-    assert!(harness.find(Role::Button, "追加").is_some());
-    assert!(harness.find(Role::Button, "中断发送").is_some());
+    harness.type_text("补充要求");
+    assert!(harness.find(Role::Button, "发送").is_some());
+    assert!(harness.find(Role::Button, "中断发送").is_none());
+    assert!(harness.find(Role::Button, "追加").is_none());
 
-    harness.click(Role::Button, "追加");
-    assert_eq!(harness.app.input, "", "appending clears the composer");
-    assert!(harness.app.active_running(), "appending must not stop the run");
-    let queued = pump(&mut harness, Duration::from_secs(5), |app| {
-        app.runs
-            .values()
-            .any(|run| run.queue == vec!["second prompt".to_string()])
+    harness.click(Role::Button, "发送");
+    assert_eq!(harness.app.input, "", "steering clears the composer");
+    assert!(harness.app.active_running(), "steering must not stop the run");
+
+    // The steered message appears right away as a pending bubble below the streaming turn.
+    let pending_visible = pump(&mut harness, Duration::from_secs(3), |app| {
+        app.runs.values().any(|run| !run.pending_steers.is_empty())
+            || user_texts(app).iter().any(|text| text == "补充要求")
     });
-    assert!(queued, "the follow-up is queued");
+    assert!(
+        pending_visible,
+        "the steered message should show immediately while the turn is running"
+    );
+    harness.frame();
+    assert!(harness.find(Role::Label, "补充要求").is_some());
+    assert!(harness.find(Role::Button, "队列 1").is_none());
 
-    // The run finishes both turns without any abort.
+    // The run finishes both turns without aborting and without duplicating the steered bubble.
     let finished = pump(&mut harness, Duration::from_secs(15), |app| {
         !app.active_running()
             && app
@@ -1213,9 +1221,11 @@ fn running_session_appends_to_the_queue_without_interrupting() {
                 .as_ref()
                 .is_some_and(|session| session.messages.len() == 4)
     });
-    assert!(finished, "both turns should complete");
-    assert_eq!(user_texts(&harness.app), vec!["first prompt", "second prompt"]);
-    assert!(last_assistant_text(&harness.app).contains("SECOND REPLY"));
+    assert!(finished, "both the initial and steered responses should complete");
+    harness.frame();
+    assert_eq!(user_texts(&harness.app), vec!["first prompt", "补充要求"]);
+    assert!(last_assistant_text(&harness.app).contains("STEERED REPLY"));
+    assert!(harness.find(Role::Label, "待注入").is_none());
     let id = harness.app.session.as_ref().unwrap().id.clone();
     assert!(!harness.app.run_errors.contains_key(&id));
     let saved = harness.app.store.load(&id).expect("session persisted");
@@ -1224,12 +1234,13 @@ fn running_session_appends_to_the_queue_without_interrupting() {
 }
 
 #[test]
-fn queued_card_offers_actions_and_supports_edit_and_delete() {
-    let (root, paths) = setup("queue-actions", false);
+fn running_session_enter_submits_multiple_steers_in_order() {
+    let (root, paths) = setup("steer-multi-ui", false);
     let script = FauxScript::new()
         .with_tokens_per_second(30.0)
-        .with_text("slow answer ".repeat(16))
-        .with_text("SECOND REPLY");
+        .with_text("first slow answer ".repeat(10))
+        .with_text("SECOND REPLY")
+        .with_text("THIRD REPLY");
     let mut harness = Harness::with(
         Setup::new().size(1280, 820),
         app_with_faux(paths, script),
@@ -1242,239 +1253,26 @@ fn queued_card_offers_actions_and_supports_edit_and_delete() {
     });
     assert!(streaming, "the first turn should start streaming");
 
-    // Sending while running puts the message into the queue immediately.
-    harness.click(Role::MultilineTextInput, "输入消息");
-    harness.type_text("second prompt");
-    harness.click(Role::Button, "追加");
-    assert_eq!(harness.app.input, "");
-    let session_id = harness.app.session.as_ref().unwrap().id.clone();
-    assert_eq!(harness.app.runs[&session_id].queue, vec!["second prompt"]);
-    assert!(harness.app.runs[&session_id].queue_open);
-    harness.frame();
-
-    // The queued card sits above the composer and offers four actions.
-    let card_text = harness.find(Role::Label, "second prompt").expect("queue card");
-    let input = harness
-        .find(Role::MultilineTextInput, "输入消息")
-        .expect("composer input");
-    assert!(card_text.rect().y < input.rect().y, "queue card is above the composer");
-    assert!(harness.find(Role::Button, "追加此消息，不中断模型输出").is_some());
-    assert!(harness.find(Role::Button, "中断当前输出并发送此消息").is_some());
-    assert!(harness.find(Role::Button, "修改队列消息").is_some());
-    assert!(harness.find(Role::Button, "删除队列消息").is_some());
-
-    // Edit in place, then save: the edited text stays in its queue slot.
-    harness.click(Role::Button, "修改队列消息");
-    assert!(harness.find(Role::TextInput, "编辑队列消息").is_some());
-    harness
-        .app
-        .runs
-        .get_mut(&session_id)
-        .unwrap()
-        .queue_edit
-        .as_mut()
-        .unwrap()
-        .text = "edited prompt".into();
-    harness.frame();
-    harness.click(Role::Button, "保存");
-    harness.frame();
-    assert_eq!(harness.app.runs[&session_id].queue, vec!["edited prompt"]);
-    assert!(harness.app.runs[&session_id].queue_edit.is_none());
-    assert!(harness.find(Role::TextInput, "编辑队列消息").is_none());
-    assert!(harness.find(Role::Label, "edited prompt").is_some());
-
-    // Delete removes the queued message and hides the queue UI.
-    harness.click(Role::Button, "删除队列消息");
-    harness.frame();
-    assert!(harness.app.runs[&session_id].queue.is_empty());
-    assert!(harness.find(Role::Button, "队列 1").is_none());
-    assert!(harness.find(Role::Label, "edited prompt").is_none());
-
-    // Stop the slow turn so the test can clean up.
-    harness.click(Role::Button, "停止");
-    pump(&mut harness, Duration::from_secs(5), |app| !app.active_running());
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn queue_steer_appends_to_current_turn_and_enters_the_transcript() {
-    let (root, paths) = setup("queue-steer", false);
-    let script = FauxScript::new()
-        .with_tokens_per_second(30.0)
-        .with_text("first answer text ".repeat(10))
-        .with_text("STEERED REPLY");
-    let mut harness = Harness::with(
-        Setup::new().size(1280, 820),
-        app_with_faux(paths, script),
-    );
-    harness.click(Role::MultilineTextInput, "输入消息");
-    harness.type_text("first prompt");
-    harness.key(Key::Enter);
-    let streaming = pump(&mut harness, Duration::from_secs(10), |app| {
-        app.runs.values().any(|run| run.streaming.is_some())
-    });
-    assert!(streaming, "the first turn should start streaming");
-
-    harness.click(Role::MultilineTextInput, "输入消息");
-    harness.type_text("补充要求");
-    harness.click(Role::Button, "追加");
-    let queued = pump(&mut harness, Duration::from_secs(5), |app| {
-        app.runs
-            .values()
-            .any(|run| run.queue == vec!["补充要求".to_string()])
-    });
-    assert!(queued, "the follow-up enters the queue");
-    harness.frame();
-
-    harness.click(Role::Button, "追加此消息，不中断模型输出");
-    // The steered message appears immediately while the turn is still running.
-    let injected = pump(&mut harness, Duration::from_secs(2), |app| {
-        user_texts(app).iter().any(|text| text == "补充要求")
-    });
-    assert!(injected, "the steered message should appear in the transcript right away");
-    assert!(
-        harness.app.active_running(),
-        "the steered bubble should show before the running turn finishes"
-    );
-    harness.frame();
-    assert!(harness.find(Role::Label, "补充要求").is_some());
-    // Its reply follows in the same turn, without duplicating the injected user message.
-    let finished = pump(&mut harness, Duration::from_secs(15), |app| {
-        !app.active_running() && last_assistant_text(app).contains("STEERED REPLY")
-    });
-    assert!(finished, "the steered turn should complete");
-    harness.frame();
-    assert_eq!(
-        user_texts(&harness.app),
-        vec!["first prompt", "补充要求"],
-        "steering stays inside the current turn"
-    );
-    assert!(harness.app.pending_steered.is_empty());
-    assert!(harness.find(Role::Label, "补充要求").is_some());
-    assert!(harness.find(Role::Button, "队列 1").is_none());
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn queue_interrupt_send_replaces_current_turn_and_keeps_other_queued() {
-    let (root, paths) = setup("queue-interrupt", false);
-    let script = FauxScript::new()
-        .with_tokens_per_second(15.0)
-        .with_text("slow slow slow ".repeat(20))
-        .with_text("FIRST QUEUED REPLY")
-        .with_text("SECOND QUEUED REPLY");
-    let mut harness = Harness::with(
-        Setup::new().size(1280, 820),
-        app_with_faux(paths, script),
-    );
-    harness.click(Role::MultilineTextInput, "输入消息");
-    harness.type_text("original prompt");
-    harness.key(Key::Enter);
-    let streaming = pump(&mut harness, Duration::from_secs(10), |app| {
-        app.runs.values().any(|run| run.streaming.is_some())
-    });
-    assert!(streaming, "the first turn should start streaming");
-
-    for text in ["queued one", "queued two"] {
+    for text in ["second steer", "third steer"] {
         harness.click(Role::MultilineTextInput, "输入消息");
         harness.type_text(text);
-        harness.click(Role::Button, "追加");
-        let queued = pump(&mut harness, Duration::from_secs(5), |app| {
-            app.runs
-                .values()
-                .any(|run| run.queue.iter().any(|item| item == text))
-        });
-        assert!(queued, "{text} should enter the queue");
+        harness.key(Key::Enter);
+        assert_eq!(harness.app.input, "");
     }
-    harness.frame();
-    let interrupt_button = harness
-        .all(Role::Button)
-        .into_iter()
-        .find(|button| button.name() == Some("中断当前输出并发送此消息"))
-        .expect("queue interrupt-send button");
-    harness.click_at(interrupt_button.center());
 
     let finished = pump(&mut harness, Duration::from_secs(20), |app| {
         !app.active_running()
-            && user_texts(app)
-                .iter()
-                .any(|text| text == "queued two")
-            && last_assistant_text(app).contains("SECOND QUEUED REPLY")
+            && app
+                .session
+                .as_ref()
+                .is_some_and(|session| session.messages.len() == 6)
     });
-    assert!(finished, "the queued turns should finish in order");
+    assert!(finished, "all steered messages should complete in order");
     assert_eq!(
         user_texts(&harness.app),
-        vec!["original prompt", "queued one", "queued two"]
+        vec!["first prompt", "second steer", "third steer"]
     );
-    let aborted = harness
-        .app
-        .session
-        .as_ref()
-        .unwrap()
-        .messages
-        .iter()
-        .any(|message| {
-            matches!(
-                message,
-                AgentMessage::Assistant(assistant) if assistant.stop_reason == StopReason::Aborted
-            )
-        });
-    assert!(aborted, "the interrupted turn is recorded as aborted");
-    assert!(last_assistant_text(&harness.app).contains("SECOND QUEUED REPLY"));
-    let _ = fs::remove_dir_all(root);
-}
-
-#[test]
-fn interrupt_button_stops_output_and_sends_the_new_message() {
-    let (root, paths) = setup("interrupt-ui", false);
-    let script = FauxScript::new()
-        .with_tokens_per_second(15.0)
-        .with_text("slow slow slow ".repeat(20))
-        .with_text("REPLACEMENT REPLY");
-    let mut harness = Harness::with(
-        Setup::new().size(1280, 820),
-        app_with_faux(paths, script),
-    );
-    harness.click(Role::MultilineTextInput, "输入消息");
-    harness.type_text("original prompt");
-    harness.key(Key::Enter);
-    let streaming = pump(&mut harness, Duration::from_secs(10), |app| {
-        app.runs
-            .values()
-            .any(|run| run.streaming.is_some())
-    });
-    assert!(streaming, "the first turn should start streaming");
-
-    harness.click(Role::MultilineTextInput, "输入消息");
-    harness.type_text("replacement prompt");
-    harness.click(Role::Button, "中断发送");
-    assert_eq!(harness.app.input, "");
-
-    let finished = pump(&mut harness, Duration::from_secs(15), |app| {
-        !app.active_running()
-            && last_assistant_text(app).contains("REPLACEMENT REPLY")
-    });
-    assert!(finished, "the replacement turn should complete");
-    assert_eq!(
-        user_texts(&harness.app),
-        vec!["original prompt", "replacement prompt"]
-    );
-    let aborted = harness
-        .app
-        .session
-        .as_ref()
-        .unwrap()
-        .messages
-        .iter()
-        .any(|message| {
-            matches!(
-                message,
-                AgentMessage::Assistant(assistant) if assistant.stop_reason == StopReason::Aborted
-            )
-        });
-    assert!(aborted, "the interrupted turn is recorded as aborted");
-    let id = harness.app.session.as_ref().unwrap().id.clone();
-    assert!(!harness.app.run_errors.contains_key(&id));
+    assert!(last_assistant_text(&harness.app).contains("THIRD REPLY"));
     let _ = fs::remove_dir_all(root);
 }
 
@@ -2496,8 +2294,8 @@ fn inspector_changes_show_line_summary_and_open_diff() {
     let after_write = "fn alpha() {\n    let a = 1;\n}\n\nfn beta() {\n    let b = 2;\n}\n\nfn gamma() {\n    let g = 3;\n}";
     // `call_write` / `call_edit` cover different files so that the Changes list shows both a
     // new file (A) and a modified file (M) with a readable unchanged middle section.
-    let before_edit = "header line\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nold value\nline 10\nline 11\nline 12\nline 13\nline 14\nsecond old\ntail 1\ntail 2";
-    let after_edit = "header line\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nnew value\nline 10\nline 11\nline 12\nline 13\nline 14\nsecond new\ntail 1\ntail 2";
+    let before_edit = "header line\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nold value\nline 10\nline 11\nline 12\nline 13\nline 14\nsecond old\ntail 1\ntail 2\nlet very_long_line = \"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789abcdefghijklmnopqrstuvwxyz\";";
+    let after_edit = "header line\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nnew value\nline 10\nline 11\nline 12\nline 13\nline 14\nsecond new\ntail 1\ntail 2\nlet very_long_line = \"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789abcdefghijklmnopqrstuvwxyz\";";
     let mut first = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 1_000);
     first.stop_reason = StopReason::ToolUse;
     first.content = vec![
@@ -2774,8 +2572,47 @@ fn inspector_changes_show_line_summary_and_open_diff() {
         old_label.rect().x < new_label.rect().x,
         "side-by-side shows old lines left of new lines"
     );
+    // Both panes share the window width equally, and scrolling one horizontally scrolls both
+    // by the same offset so long lines stay aligned.
+    let window_w = harness
+        .app
+        .window_size
+        .map(|(w, _)| w as f32)
+        .unwrap_or(1280.0);
+    let pane_gap = new_label.rect().x - old_label.rect().x;
+    assert!(
+        (pane_gap - window_w / 2.0).abs() < 20.0,
+        "panes split the window equally: gap {pane_gap}, window {window_w}"
+    );
+    let old_x = old_label.rect().x;
+    let new_x = new_label.rect().x;
+    harness.scroll_at(old_label.center(), 64.0, 0.0);
+    harness.frame();
+    harness.frame();
+    let old_after = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| element.name() == Some("old value"))
+        .expect("old side text after scroll")
+        .rect()
+        .x;
+    let new_after = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| element.name() == Some("new value"))
+        .expect("new side text after scroll")
+        .rect()
+        .x;
+    assert!(
+        (old_x - old_after - 64.0).abs() < 8.0,
+        "left pane scrolls horizontally: {old_x} -> {old_after}"
+    );
+    assert!(
+        (new_x - new_after - 64.0).abs() < 8.0,
+        "right pane follows the same horizontal scroll: {new_x} -> {new_after}"
+    );
 
-    // Navigation moves through changed blocks and F7 closes the Diff window.
+    // Navigation moves through changed blocks; F7 opens the next change instead of closing.
     let position = |harness: &Harness<OnezApp>| -> String {
         labels_of(harness)
             .into_iter()
@@ -2801,8 +2638,14 @@ fn inspector_changes_show_line_summary_and_open_diff() {
     assert!(position(&harness).starts_with("2/2"), "previous wraps backwards");
     let output = harness.key(cpui::Key::F7);
     assert!(
-        output.close_window,
-        "F7 closes the Diff window"
+        !output.close_window,
+        "F7 must not close the Diff window"
+    );
+    harness.frame();
+    assert!(
+        position(&harness).starts_with("1/2"),
+        "F7 moves to the next change: {:?}",
+        position(&harness)
     );
 
     // The editor action writes the diff files from the Diff window.
@@ -4260,12 +4103,17 @@ fn history_popover_lists_filters_and_scrolls_to_old_prompts() {
 }
 
 #[test]
-fn session_mcp_toggle_persists_and_controls_disable_list() {
+fn session_mcp_toggle_persists_overrides_including_globally_disabled() {
     let (root, paths) = setup("mcp-toggle", true);
     let mcp_path = paths.ensure_codebuddy_mcp_file().unwrap();
     fs::write(
         &mcp_path,
-        r#"{"mcpServers":{"fake":{"command":"python","args":["-u","server.py"]}}}"#,
+        r#"{
+  "mcpServers": {
+    "fake": { "command": "onez-nonexistent-mcp", "args": [] },
+    "global-off": { "command": "onez-nonexistent-mcp", "args": [], "disabled": true }
+  }
+}"#,
     )
     .unwrap();
     let mut harness = Harness::with(Setup::new().size(1280, 1000), OnezApp::new(paths.clone()));
@@ -4283,21 +4131,155 @@ fn session_mcp_toggle_persists_and_controls_disable_list() {
         .iter()
         .any(|button| button.name() == Some("管理")));
     assert!(harness.find(Role::Switch, "在本会话启用 fake").is_some());
+    assert!(harness.find(Role::Switch, "在本会话启用 global-off").is_some());
+    assert!(
+        harness.find(Role::Label, "全局已停用").is_none(),
+        "globally disabled MCP servers must not be locked out of session overrides"
+    );
 
+    // Disable a globally enabled server for this session.
     harness.click(Role::Switch, "在本会话启用 fake");
     harness.frame();
     assert_eq!(
-        harness.app.session.as_ref().unwrap().disabled_mcps,
-        vec!["fake".to_string()]
+        harness.app.session.as_ref().unwrap().mcp_overrides.get("fake"),
+        Some(&false)
     );
     let saved = harness.app.store.load(&session_id).unwrap();
-    assert_eq!(saved.disabled_mcps, vec!["fake".to_string()]);
+    assert_eq!(saved.mcp_overrides.get("fake"), Some(&false));
 
+    // Re-enable it for this session.
     harness.click(Role::Switch, "在本会话启用 fake");
     harness.frame();
-    assert!(harness.app.session.as_ref().unwrap().disabled_mcps.is_empty());
+    assert_eq!(
+        harness.app.session.as_ref().unwrap().mcp_overrides.get("fake"),
+        Some(&true)
+    );
     let saved = harness.app.store.load(&session_id).unwrap();
-    assert!(saved.disabled_mcps.is_empty());
+    assert_eq!(saved.mcp_overrides.get("fake"), Some(&true));
+
+    // Enable a globally disabled server for this session.
+    harness.click(Role::Switch, "在本会话启用 global-off");
+    harness.frame();
+    assert_eq!(
+        harness
+            .app
+            .session
+            .as_ref()
+            .unwrap()
+            .mcp_overrides
+            .get("global-off"),
+        Some(&true)
+    );
+    let saved = harness.app.store.load(&session_id).unwrap();
+    assert_eq!(saved.mcp_overrides.get("global-off"), Some(&true));
+    assert!(harness.find(Role::Label, "MCP 服务 2 / 2").is_some());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn mcp_probes_live_server_and_displays_available_tools() {
+    let python = ["python", "python3", "py"].into_iter().find(|candidate| {
+        let mut cmd = std::process::Command::new(candidate);
+        if *candidate == "py" {
+            cmd.args(["-c", "print('ok')"]);
+        } else {
+            cmd.arg("--version");
+        }
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok()
+    });
+    let Some(python) = python else {
+        eprintln!("python is not available; skipping live MCP probe UI test");
+        return;
+    };
+    let (root, paths) = setup("mcp-probe-ui", true);
+    let script = root.join("fake_mcp.py");
+    fs::write(
+        &script,
+        r#"
+import sys, json
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        reply = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1.0"}}}
+    elif method == "tools/list":
+        reply = {"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+            {"name": "echo", "description": "Echo text back", "inputSchema": {"type": "object", "properties": {}}},
+            {"name": "sum", "description": "Add two numbers", "inputSchema": {"type": "object", "properties": {}}}
+        ]}}
+    elif mid is None:
+        continue
+    else:
+        reply = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown"}}
+    print(json.dumps(reply), flush=True)
+"#,
+    )
+    .unwrap();
+    let mcp_path = paths.ensure_codebuddy_mcp_file().unwrap();
+    let config = serde_json::json!({
+        "mcpServers": {
+            "debug-mcp": {
+                "command": python,
+                "args": ["-u", script.to_string_lossy()],
+                "disabled": true
+            }
+        }
+    });
+    fs::write(&mcp_path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+
+    let mut harness = Harness::with(Setup::new().size(1280, 1000), OnezApp::new(paths.clone()));
+    harness.frame();
+    click_inspector_tab(&mut harness, "配置");
+    assert!(harness.find(Role::Label, "MCP 服务 0 / 1").is_some());
+
+    // Turn on the globally disabled server for this session; it immediately probes and shows tools.
+    harness.click(Role::Switch, "在本会话启用 debug-mcp");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        harness.frame();
+        if harness.find(Role::Label, "2 工具").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    assert!(
+        harness.find(Role::Label, "2 工具").is_some(),
+        "expected connected tool count badge in Config panel"
+    );
+    assert!(
+        harness.find(Role::Label, "echo").is_some(),
+        "expected available tool `echo` to be displayed"
+    );
+    assert!(
+        harness.find(Role::Label, "sum").is_some(),
+        "expected available tool `sum` to be displayed"
+    );
+
+    // Clicking "管理" jumps straight to Settings -> MCP and reuses the probed tool list.
+    let manage = harness
+        .all(Role::Button)
+        .into_iter()
+        .filter(|button| button.name() == Some("管理"))
+        .nth(1)
+        .expect("MCP card manage button");
+    harness.click_at(manage.center());
+    harness.frame();
+    assert_eq!(harness.app.page, Page::Settings);
+    assert_eq!(
+        harness.app.settings_section,
+        onez_desktop::app::SettingsSection::Mcp
+    );
+    assert!(harness.find(Role::Label, "已连通 · 2 工具").is_some());
+    assert!(harness.find(Role::Label, "可用工具（2）").is_some());
+    assert!(harness.find(Role::Label, "echo").is_some());
+    assert!(harness.find(Role::Label, "sum").is_some());
     let _ = fs::remove_dir_all(root);
 }
 
@@ -4315,9 +4297,9 @@ fn settings_mcp_section_reads_codebuddy_config_and_offers_open_button() {
         r#"{
   // CodeBuddy shared MCP config (JSONC)
   "mcpServers": {
-    "filesystem": { "command": "npx", "args": ["-y", "@pkg/server"], },
-    "off": { "command": "python", "args": ["server.py"], "disabled": true },
-    "remote": { "url": "http://localhost:9000/mcp", "transportType": "http" },
+    "filesystem": { "command": "onez-nonexistent-fs", "args": ["-y", "@pkg/server"], },
+    "off": { "command": "onez-nonexistent-off", "args": ["server.py"], "disabled": true },
+    "remote": { "url": "http://127.0.0.1:9/mcp", "transportType": "http" },
     "bad": { "url": "http://localhost:9001/mcp", "transportType": "grpc" }
   }
 }"#,
@@ -4330,6 +4312,7 @@ fn settings_mcp_section_reads_codebuddy_config_and_offers_open_button() {
     harness.click(Role::Link, "MCP 服务");
     harness.frame();
     assert!(harness.find(Role::Button, "配置 MCP").is_some());
+    assert!(harness.find(Role::Button, "检测连通性").is_some());
     assert!(harness.find(Role::Label, "filesystem").is_some());
     assert!(harness.find(Role::Label, "off").is_some());
     assert!(harness.find(Role::Label, "remote").is_some());
@@ -4339,8 +4322,8 @@ fn settings_mcp_section_reads_codebuddy_config_and_offers_open_button() {
         .into_iter()
         .filter_map(|element| element.name().map(str::to_string))
         .collect();
-    assert_eq!(labels.iter().filter(|label| *label == "已启用").count(), 2);
-    assert!(labels.iter().any(|label| label == "已停用"));
+    assert_eq!(labels.iter().filter(|label| *label == "默认启用").count(), 2);
+    assert!(labels.iter().any(|label| label == "默认停用"));
     assert!(labels.iter().any(|label| label == "不支持"));
     assert!(labels.iter().any(|label| label == "streamable-http"));
     let _ = fs::remove_dir_all(root);
@@ -4563,7 +4546,8 @@ fn top_bar_shows_fork_lineage_and_sidebar_renames_sessions() {
         "sidebar must stay flat: {labels:?}"
     );
 
-    // Right-click the session row: no favorite entry; tags use solid color dots.
+    // Right-click the session row: no favorite entry; copy session ID copies the id, and
+    // tags use solid color dots.
     let row = harness
         .all(Role::Label)
         .into_iter()
@@ -4577,7 +4561,19 @@ fn top_bar_shows_fork_lineage_and_sidebar_renames_sessions() {
         harness.find(Role::MenuItem, "收藏会话").is_none(),
         "favorites should not be offered"
     );
+    let output = harness.click(Role::MenuItem, "复制对话 ID");
+    assert_eq!(output.clipboard.as_deref(), Some(source_id.as_str()));
+    harness.frame();
     // Open the tag submenu and toggle one preset color tag on the row.
+    let row = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| {
+            element.name() == Some("Existing task") && element.rect().x < 270.0
+        })
+        .expect("sidebar session row");
+    harness.secondary_click_at(row.center());
+    harness.frame();
     let tag_item = harness.find(Role::MenuItem, "标签").expect("tag submenu");
     harness.click_at(tag_item.center());
     harness.frame();
@@ -4603,8 +4599,12 @@ fn top_bar_shows_fork_lineage_and_sidebar_renames_sessions() {
         .filter_map(|element| element.name().map(str::to_string))
         .collect();
     assert!(
-        labels.iter().any(|label| label == "红色"),
-        "tag section header missing: {labels:?}"
+        labels.iter().any(|label| label == "Existing task"),
+        "tagged session should appear in the Tag tab: {labels:?}"
+    );
+    assert!(
+        labels.iter().all(|label| label != "红色" && label != "未标记"),
+        "Tag tab should be a flat sorted list without tag section headers: {labels:?}"
     );
     assert!(
         labels.iter().all(|label| label != "仅收藏" && label != "全部"),
@@ -5181,4 +5181,875 @@ fn clock_process_header(harness: &Harness<OnezApp>) -> cpui_test::Element {
             })
         })
         .expect("a process header button should be shown")
+}
+
+
+#[test]
+fn inspector_resize_reflows_chat_without_overlap() {
+    let (root, paths) = setup("inspector-reflow", false);
+    let workspace = root.join("project");
+    let store = SessionStore::from_paths(&paths);
+    let mut session = Session::new(&workspace);
+    session.title = "Reflow check".into();
+    let mut assistant = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 3);
+    assistant.stop_reason = StopReason::Stop;
+    assistant.content = vec![Content::text(
+        "answer paragraph with a long code line:\n\n```rust\nlet very_long_line = \"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\";\n```\n\n- item one with enough words to wrap cleanly inside a narrower conversation pane\n- item two\n",
+    )];
+    session.messages = vec![
+        AgentMessage::User(UserMessage::new(
+            UserContent::Text(
+                "请帮我分析一下这个项目的模块结构以及依赖关系，看看有没有可以优化的地方，并给出详细的建议和修改方案"
+                    .into(),
+            ),
+            1,
+        )),
+        AgentMessage::Assistant(Box::new(assistant)),
+    ];
+    store.save(&mut session).unwrap();
+
+    let mut app = OnezApp::new(paths);
+    app.open_session(&session.id);
+    let mut harness = Harness::with(Setup::new().size(1280, 820), app);
+    harness.frame();
+    harness.frame();
+
+    let check_bounds = |h: &Harness<OnezApp>, stage: &str| -> (f32, f32, f32, f32) {
+        let right_splitter = h
+            .all(Role::Splitter)
+            .into_iter()
+            .last()
+            .expect("inspector splitter")
+            .rect();
+        let answer = h
+            .all(Role::Label)
+            .into_iter()
+            .find(|e| e.name().is_some_and(|n| n.contains("answer paragraph")))
+            .expect("answer label")
+            .rect();
+        let bubble = h
+            .all(Role::Label)
+            .into_iter()
+            .find(|e| e.name().is_some_and(|n| n.contains("请帮我分析")))
+            .expect("user bubble label")
+            .rect();
+        let submit = h
+            .all(Role::Button)
+            .into_iter()
+            .find(|b| b.name() == Some("发送"))
+            .expect("submit button")
+            .rect();
+        assert!(
+            answer.x + answer.w <= right_splitter.x + 1.0,
+            "{stage}: answer overflows under inspector: answer={answer:?}, splitter={right_splitter:?}"
+        );
+        assert!(
+            bubble.x + bubble.w <= right_splitter.x + 1.0,
+            "{stage}: user bubble overflows under inspector: bubble={bubble:?}, splitter={right_splitter:?}"
+        );
+        assert!(
+            submit.x + submit.w <= right_splitter.x + 1.0,
+            "{stage}: composer overflows under inspector: submit={submit:?}, splitter={right_splitter:?}"
+        );
+        (
+            right_splitter.x,
+            answer.x + answer.w,
+            bubble.x + bubble.w,
+            submit.x + submit.w,
+        )
+    };
+
+    let (splitter_before, answer_right_before, bubble_right_before, submit_right_before) =
+        check_bounds(&harness, "initial");
+
+    // Drag the right splitter 160px left to widen the inspector and narrow the conversation.
+    let splitter = harness
+        .all(Role::Splitter)
+        .into_iter()
+        .last()
+        .expect("inspector splitter");
+    let center = splitter.center();
+    harness.drag_at(center, (center.0 - 160.0, center.1));
+    harness.frame();
+    harness.frame();
+
+    let (splitter_after, answer_right_after, bubble_right_after, submit_right_after) =
+        check_bounds(&harness, "after widening inspector");
+    assert!(
+        splitter_before - splitter_after > 140.0,
+        "inspector splitter should move left: {splitter_before} -> {splitter_after}"
+    );
+    assert!(
+        answer_right_before - answer_right_after > 140.0,
+        "answer right edge should move left with the inspector: {answer_right_before} -> {answer_right_after}"
+    );
+    assert!(
+        bubble_right_before - bubble_right_after > 140.0,
+        "user bubble should move left with the inspector: {bubble_right_before} -> {bubble_right_after}"
+    );
+    assert!(
+        submit_right_before - submit_right_after > 140.0,
+        "composer submit button should move left with the inspector: {submit_right_before} -> {submit_right_after}"
+    );
+
+    // Even when the inspector is dragged to its maximum width (leaving the conversation at its
+    // minimum rest width of 420px), chat content and composer controls must not overflow under it.
+    let splitter = harness
+        .all(Role::Splitter)
+        .into_iter()
+        .last()
+        .expect("inspector splitter");
+    let center = splitter.center();
+    harness.drag_at(center, (center.0 - 400.0, center.1));
+    harness.frame();
+    harness.frame();
+    let _ = check_bounds(&harness, "at maximum inspector width");
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn diff_window_persists_across_session_switches() {
+    let (root, paths) = setup("diff-persist", false);
+    let workspace_a = root.join("project-a");
+    let workspace_b = root.join("project-b");
+    fs::create_dir_all(&workspace_a).unwrap();
+    fs::create_dir_all(&workspace_b).unwrap();
+    let target = workspace_a.join("alpha.rs");
+    fs::write(&target, "let v = 2;\n").unwrap();
+
+    let store = SessionStore::from_paths(&paths);
+    let mut session_a = Session::new(&workspace_a);
+    session_a.title = "Session A".into();
+    let mut assistant = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 2_000);
+    assistant.stop_reason = StopReason::ToolUse;
+    assistant.content = vec![Content::tool_call(
+        "call_alpha",
+        "edit",
+        serde_json::json!({
+            "path": "alpha.rs",
+            "oldText": "let v = 1;",
+            "newText": "let v = 2;",
+        }),
+    )];
+    let result = ToolResultMessage {
+        role: ToolResultRole,
+        tool_call_id: "call_alpha".into(),
+        tool_name: "edit".into(),
+        content: vec![Content::text("Edited file")],
+        details: None,
+        usage: None,
+        added_tool_names: Vec::new(),
+        is_error: false,
+        timestamp: 2_100,
+    };
+    let mut done = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 2_200);
+    done.stop_reason = StopReason::Stop;
+    done.content = vec![Content::text("updated alpha.rs")];
+    session_a.messages = vec![
+        AgentMessage::User(UserMessage::new(
+            UserContent::Text("edit alpha".into()),
+            1_000,
+        )),
+        AgentMessage::Assistant(Box::new(assistant)),
+        AgentMessage::ToolResult(Box::new(result)),
+        AgentMessage::Assistant(Box::new(done)),
+    ];
+    store.save(&mut session_a).unwrap();
+    onez_core::diff::save_snapshot(
+        &paths,
+        &session_a.id,
+        "call_alpha",
+        Some("let v = 1;\n"),
+        Some("let v = 2;\n"),
+    )
+    .unwrap();
+
+    let mut session_b = Session::new(&workspace_b);
+    session_b.title = "Session B".into();
+    session_b.messages = vec![AgentMessage::User(UserMessage::new(
+        UserContent::Text("hello b".into()),
+        3_000,
+    ))];
+    store.save(&mut session_b).unwrap();
+
+    let mut config = AppConfig::load_or_default(&paths);
+    config.diff_command = "cmd /c exit 0".into();
+    config.save(&paths).unwrap();
+
+    let mut app = OnezApp::new(paths.clone());
+    app.open_session(&session_a.id);
+    let mut harness = Harness::with(Setup::new().size(1280, 820), app);
+    harness.frame();
+    click_inspector_tab(&mut harness, "变更");
+    harness.frame();
+    harness.click_at(top_label(&harness, "alpha.rs").center());
+    harness.frame();
+
+    let diff_window = OnezApp::diff_window();
+    harness
+        .ctx
+        .set_windows(diff_window, &[cpui::Window::MAIN, diff_window]);
+    harness.frame();
+    assert!(
+        harness.find(Role::Label, "let v = 1;").is_some(),
+        "diff window should show session A's old line"
+    );
+    assert!(
+        harness.find(Role::Label, "let v = 2;").is_some(),
+        "diff window should show session A's new line"
+    );
+
+    // Switch the main window to Session B in a different workspace.
+    harness
+        .ctx
+        .set_windows(cpui::Window::MAIN, &[cpui::Window::MAIN, diff_window]);
+    harness.app.open_session(&session_b.id);
+    harness.frame();
+
+    // The open Diff window must keep displaying Session A's file unchanged.
+    harness
+        .ctx
+        .set_windows(diff_window, &[cpui::Window::MAIN, diff_window]);
+    harness.frame();
+    assert!(
+        harness.find(Role::Label, "没有可显示的 Diff。").is_none(),
+        "switching sessions must not blank the open Diff window"
+    );
+    assert!(
+        harness.find(Role::Label, "alpha.rs").is_some(),
+        "diff window header should keep showing alpha.rs"
+    );
+    assert!(
+        harness.find(Role::Label, "let v = 1;").is_some(),
+        "diff window should retain old content after switching sessions"
+    );
+    assert!(
+        harness.find(Role::Label, "let v = 2;").is_some(),
+        "diff window should retain new content after switching sessions"
+    );
+
+    // External diff action still writes Session A's diff even while Session B is active.
+    harness.click(Role::Button, "在编辑器打开");
+    harness.frame();
+    let dir = onez_core::diff::open_dir(&paths, &session_a.id, "alpha.rs");
+    assert_eq!(fs::read_to_string(dir.join("old.txt")).unwrap(), "let v = 1;\n");
+    assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap(), "let v = 2;\n");
+
+    // Starting a new task must also keep the Diff window intact.
+    harness
+        .ctx
+        .set_windows(cpui::Window::MAIN, &[cpui::Window::MAIN, diff_window]);
+    harness.app.new_task();
+    harness.frame();
+    harness
+        .ctx
+        .set_windows(diff_window, &[cpui::Window::MAIN, diff_window]);
+    harness.frame();
+    assert!(
+        harness.find(Role::Label, "let v = 2;").is_some(),
+        "starting a new task must not blank the open Diff window"
+    );
+
+    // Rolling back from the Diff window restores Session A's file in Workspace A.
+    harness.click(Role::Button, "回滚此文件");
+    harness.frame();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "let v = 1;\n");
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn sidebar_time_bucket_toggles_collapse_and_sticky_header() {
+    let (root, paths) = setup("sidebar-time-collapse", false);
+    let workspace = root.join("project");
+    let store = SessionStore::from_paths(&paths);
+    for index in 0..20 {
+        let mut session = Session::new(&workspace);
+        session.title = format!("Today task {index}");
+        store.save(&mut session).unwrap();
+    }
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths));
+    harness.frame();
+    harness.click(Role::RadioButton, "时间");
+    harness.frame();
+    harness.frame();
+
+    // Clicking the "今天" time header collapses its rows, matching workspace grouping.
+    let today_header = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|el| el.name() == Some("今天") && el.rect().x < 260.0)
+        .expect("today header");
+    harness.click_at(today_header.center());
+    harness.frame();
+    assert!(
+        harness.app.collapsed_time_buckets.contains("今天"),
+        "clicking time bucket header should collapse it"
+    );
+    assert!(
+        harness
+            .all(Role::Label)
+            .iter()
+            .all(|el| el.name() != Some("Today task 0")),
+        "collapsed time bucket should hide its session rows"
+    );
+
+    // Clicking again re-expands the bucket.
+    let today_header = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|el| el.name() == Some("今天") && el.rect().x < 260.0)
+        .expect("today header");
+    harness.click_at(today_header.center());
+    harness.frame();
+    assert!(!harness.app.collapsed_time_buckets.contains("今天"));
+    assert!(
+        harness
+            .all(Role::Label)
+            .iter()
+            .any(|el| el.name() == Some("Today task 0")),
+        "expanded time bucket should show its session rows again"
+    );
+
+    // Scrolling past the header pins it at the top, and clicking the pinned header collapses it.
+    harness.scroll_at((128.0, 520.0), 0.0, 500.0);
+    harness.frame();
+    harness.frame();
+    let pinned = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|el| {
+            el.name() == Some("今天") && el.rect().y > 150.0 && el.rect().y < 260.0
+        })
+        .expect("time bucket header should pin while scrolled");
+    harness.click_at(pinned.center());
+    harness.frame();
+    assert!(
+        harness.app.collapsed_time_buckets.contains("今天"),
+        "clicking the pinned time header should collapse the bucket"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn sidebar_tag_tab_shows_only_tagged_sorted_by_tag_without_sections() {
+    let (root, paths) = setup("sidebar-tag-flat", false);
+    let workspace = root.join("project");
+    let store = SessionStore::from_paths(&paths);
+
+    let mut untagged = Session::new(&workspace);
+    untagged.title = "Untagged note".into();
+    store.save(&mut untagged).unwrap();
+
+    let mut blue = Session::new(&workspace);
+    blue.title = "Blue task".into();
+    blue.tags = vec!["blue".into()];
+    store.save(&mut blue).unwrap();
+
+    let mut red = Session::new(&workspace);
+    red.title = "Red task".into();
+    red.tags = vec!["red".into()];
+    store.save(&mut red).unwrap();
+
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths));
+    harness.frame();
+    harness.click(Role::RadioButton, "标签");
+    harness.frame();
+
+    let sidebar_labels: Vec<(String, f32)> = harness
+        .all(Role::Label)
+        .into_iter()
+        .filter(|el| el.rect().x < 260.0)
+        .filter_map(|el| el.name().map(|name| (name.to_string(), el.rect().y)))
+        .collect();
+    assert!(
+        sidebar_labels.iter().all(|(name, _)| name != "Untagged note"),
+        "untagged sessions must be excluded from the Tag tab: {sidebar_labels:?}"
+    );
+    assert!(
+        sidebar_labels
+            .iter()
+            .all(|(name, _)| name != "红色" && name != "蓝色" && name != "未标记"),
+        "Tag tab must not render per-tag section headers: {sidebar_labels:?}"
+    );
+    let red_y = sidebar_labels
+        .iter()
+        .find(|(name, _)| name == "Red task")
+        .map(|(_, y)| *y)
+        .expect("Red task visible");
+    let blue_y = sidebar_labels
+        .iter()
+        .find(|(name, _)| name == "Blue task")
+        .map(|(_, y)| *y)
+        .expect("Blue task visible");
+    assert!(
+        red_y < blue_y,
+        "tagged sessions should be sorted by preset tag order (red before blue): red={red_y}, blue={blue_y}"
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn sidebar_yesterday_timestamp_stays_single_line_with_long_title() {
+    let (root, paths) = setup("sidebar-yesterday-nowrap", false);
+    let workspace = root.join("project");
+    let store = SessionStore::from_paths(&paths);
+
+    let mut session = Session::new(&workspace);
+    session.title = "这是一个非常非常长的会话标题用来验证昨天时间戳不会被挤压成竖向两行显示".into();
+    session.tags = vec!["red".into()];
+    store.save(&mut session).unwrap();
+
+    // Shift updated_at to yesterday while keeping it inside the current view.
+    let yesterday_ms = onez_core::util::now_ms() - 24 * 60 * 60 * 1000;
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths));
+    harness.app.sidebar_width = Some(220.0);
+    if let Some(summary) = harness
+        .app
+        .summaries
+        .iter_mut()
+        .find(|item| item.id == session.id)
+    {
+        summary.updated_at = yesterday_ms;
+    }
+
+    for (mode, label) in [
+        (SidebarMode::ByWorkspace, "空间"),
+        (SidebarMode::ByTime, "时间"),
+        (SidebarMode::ByTag, "标签"),
+    ] {
+        harness.click(Role::RadioButton, label);
+        harness.frame();
+        assert_eq!(harness.app.sidebar_mode, mode);
+        let yesterday = harness
+            .all(Role::Label)
+            .into_iter()
+            .filter(|el| el.name() == Some("昨天") && el.rect().x < 230.0)
+            .max_by(|a, b| a.rect().x.total_cmp(&b.rect().x))
+            .expect("row timestamp label「昨天」");
+        let rect = yesterday.rect();
+        assert!(
+            rect.h < 20.0 && rect.w > rect.h,
+            "mode {mode:?}: 「昨天」must stay on one horizontal line, got rect={rect:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn overview_merges_usage_stats_and_shows_live_output_rate() {
+    use onez_core::session::SessionTrace;
+    use onez_core::types::{
+        Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType, ToolResultMessage,
+        ToolResultRole, UserContent, UserMessage,
+    };
+
+    let (root, paths) = setup("overview-merged-stats", false);
+    let workspace = root.join("project");
+    let store = SessionStore::from_paths(&paths);
+    let mut session = Session::new(&workspace);
+    session.title = "Metrics demo".into();
+    let created = onez_core::util::now_ms() - 10_000;
+    session.created_at = created;
+    let mut reply = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", created + 2_000);
+    reply.stop_reason = StopReason::ToolUse;
+    reply.content = vec![
+        Content::ToolCall(ToolCall {
+            kind: ToolCallType,
+            id: "c1".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"command": "echo ok"}),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        }),
+        Content::ToolCall(ToolCall {
+            kind: ToolCallType,
+            id: "c2".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"command": "false"}),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        }),
+    ];
+    reply.usage.input = 2_048;
+    reply.usage.output = 256;
+    let ok_tool = ToolResultMessage {
+        role: ToolResultRole,
+        tool_call_id: "c1".into(),
+        tool_name: "bash".into(),
+        content: vec![Content::text("ok")],
+        details: None,
+        usage: None,
+        added_tool_names: Vec::new(),
+        is_error: false,
+        timestamp: created + 2_500,
+    };
+    let err_tool = ToolResultMessage {
+        role: ToolResultRole,
+        tool_call_id: "c2".into(),
+        tool_name: "bash".into(),
+        content: vec![Content::text("failed")],
+        details: None,
+        usage: None,
+        added_tool_names: Vec::new(),
+        is_error: true,
+        timestamp: created + 3_000,
+    };
+    let mut final_reply =
+        AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", created + 4_000);
+    final_reply.stop_reason = StopReason::Stop;
+    final_reply.content = vec![Content::text("done")];
+    session.messages = vec![
+        AgentMessage::User(UserMessage::new(
+            UserContent::Text("run tools".into()),
+            created,
+        )),
+        AgentMessage::Assistant(Box::new(reply)),
+        AgentMessage::ToolResult(Box::new(ok_tool)),
+        AgentMessage::ToolResult(Box::new(err_tool)),
+        AgentMessage::Assistant(Box::new(final_reply)),
+    ];
+    session.trace = SessionTrace {
+        recorded: true,
+        model_ms: 2_500,
+        tool_ms: 1_000,
+        ..SessionTrace::default()
+    };
+    store.save(&mut session).unwrap();
+    let mut config = AppConfig::load_or_default(&paths);
+    config.last_session = Some(session.id.clone());
+    config.save(&paths).unwrap();
+
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths));
+    // Simulate an active streaming run with live output TPS.
+    let mut run = onez_desktop::app::RunUi::default();
+    run.live_output_tps = Some(64.2);
+    harness.app.runs.insert(session.id.clone(), run);
+    harness.frame();
+
+    let labels: Vec<String> = harness
+        .all(Role::Label)
+        .into_iter()
+        .filter_map(|el| el.name().map(str::to_string))
+        .collect();
+    for expected in [
+        "调度/等待",
+        "工具调用",
+        "1 成功",
+        "1 失败",
+        "输入 / 输出",
+        "2K / 256",
+        "实时速率",
+        "64 tok/s",
+        "输出速率",
+        "102 tok/s",
+    ] {
+        assert!(
+            labels.iter().any(|label| label == expected),
+            "overview missing expected label {expected:?} in {labels:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn workspace_context_menu_and_settings_expose_external_editor() {
+    let (root, paths) = setup("workspace-editor-setting", true);
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths.clone()));
+    harness.frame();
+
+    // Right-clicking the workspace header in the sidebar exposes "在编辑器中打开".
+    let ws_header = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|el| el.name() == Some("project") && el.rect().x < 260.0)
+        .expect("workspace header");
+    harness.secondary_click_at(ws_header.center());
+    harness.frame();
+    assert!(
+        harness.find(Role::MenuItem, "在编辑器中打开").is_some(),
+        "workspace context menu should include「在编辑器中打开」"
+    );
+
+    // Settings → General exposes the external editor configuration and persists it.
+    harness.app.navigate(Page::Settings);
+    harness.frame();
+    let editor_input = harness
+        .find(Role::TextInput, "外部编辑器")
+        .expect("General settings should have an「外部编辑器」text input");
+    harness.click_at(editor_input.center());
+    harness.app.config.editor_command = r"E:\aigc\Winc\target\release\winc.exe".into();
+    harness.app.save_config();
+    harness.frame();
+
+    let reloaded = AppConfig::load_or_default(&paths);
+    assert_eq!(
+        reloaded.editor_command,
+        r"E:\aigc\Winc\target\release\winc.exe"
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn markdown_table_rows_and_code_blocks_keep_full_vertical_height() {
+    use onez_core::types::{Api, AssistantMessage, Content, StopReason, UserContent, UserMessage};
+
+    let (root, paths) = setup("markdown-table-height", false);
+    let workspace = root.join("project");
+    let store = SessionStore::from_paths(&paths);
+    let mut session = Session::new(&workspace);
+    session.title = "Table layout".into();
+    let now = onez_core::util::now_ms();
+    let mut reply = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", now);
+    reply.stop_reason = StopReason::Stop;
+    reply.content = vec![Content::text(
+        "结论：\n\n\
+| 关键环节 | 4.8.0 结果 |\n\
+| --- | --- |\n\
+| 环节一名称 | 第一行说明内容完整保留 |\n\
+| 环节二名称 | 第二行说明内容完整保留 |\n\n\
+```rust\n\
+let alpha = 1;\n\
+let beta = 2;\n\
+```",
+    )];
+    session.messages = vec![
+        AgentMessage::User(UserMessage::new(UserContent::Text("check table".into()), now - 1000)),
+        AgentMessage::Assistant(Box::new(reply)),
+    ];
+    store.save(&mut session).unwrap();
+    let mut config = AppConfig::load_or_default(&paths);
+    config.last_session = Some(session.id.clone());
+    config.save(&paths).unwrap();
+
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths));
+    harness.frame();
+
+    let header = harness
+        .find(Role::Label, "关键环节")
+        .expect("table header visible");
+    let row1 = harness
+        .find(Role::Label, "环节一名称")
+        .expect("table row 1 visible");
+    let row2 = harness
+        .find(Role::Label, "环节二名称")
+        .expect("table row 2 visible");
+    assert!(
+        row1.rect().y >= header.rect().y + header.rect().h + 8.0,
+        "row 1 overlaps or squishes against header: header={:?}, row1={:?}",
+        header.rect(),
+        row1.rect()
+    );
+    assert!(
+        row2.rect().y >= row1.rect().y + row1.rect().h + 8.0,
+        "row 2 overlaps or squishes against row 1: row1={:?}, row2={:?}",
+        row1.rect(),
+        row2.rect()
+    );
+
+    let code1 = harness
+        .find(Role::Label, "let alpha = 1;")
+        .expect("code block line 1 visible");
+    let code2 = harness
+        .find(Role::Label, "let beta = 2;")
+        .expect("code block line 2 visible");
+    assert!(
+        code1.rect().h >= 16.0 && code2.rect().y >= code1.rect().y + 16.0,
+        "code block lines must not collapse vertically: code1={:?}, code2={:?}",
+        code1.rect(),
+        code2.rect()
+    );
+
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn mcp_401_prompts_oauth_login_and_shows_tools_after_token_saved() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock auth mcp");
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+    std::thread::spawn(move || {
+        while !stop_bg.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        continue;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let has_valid_bearer = req
+                        .lines()
+                        .any(|line| line.eq_ignore_ascii_case("authorization: bearer valid-token"));
+                    if !has_valid_bearer {
+                        let body = r#"{"error":"missing_bearer_token"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nWWW-Authenticate: Bearer resource_metadata=\"http://127.0.0.1:{port}/oauth2/.well-known/oauth-protected-resource\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        continue;
+                    }
+                    let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                    let msg: serde_json::Value =
+                        serde_json::from_str(body_str).unwrap_or(serde_json::Value::Null);
+                    let mid = msg.get("id").cloned().unwrap_or(serde_json::json!(1));
+                    let reply = match msg.get("method").and_then(|m| m.as_str()) {
+                        Some("initialize") => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": mid,
+                            "result": {
+                                "protocolVersion": "2024-11-05",
+                                "capabilities": {"tools": {}},
+                                "serverInfo": {"name": "qkb", "version": "1.0"}
+                            }
+                        })
+                        .to_string(),
+                        Some("notifications/initialized") => {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                            continue;
+                        }
+                        _ => serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": mid,
+                            "result": {
+                                "tools": [{
+                                    "name": "query_code",
+                                    "description": "Search code knowledge base",
+                                    "inputSchema": {"type": "object", "properties": {}}
+                                }]
+                            }
+                        })
+                        .to_string(),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let (root, paths) = setup("mcp-oauth-ui", true);
+    let server_url = format!("http://127.0.0.1:{port}/mcp/qkb");
+    let mcp_path = paths.ensure_codebuddy_mcp_file().unwrap();
+    fs::write(
+        &mcp_path,
+        serde_json::json!({
+            "mcpServers": {
+                "pubgm-qkb": { "url": server_url, "disabled": false }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths.clone()));
+    harness.app.inspector_open = true;
+    harness.app.right_tab = RightTab::Config;
+    harness.frame();
+
+    // Wait for background probe to detect HTTP 401 -> AuthRequired.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        harness.frame();
+        if harness.find(Role::Label, "需授权").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        harness.find(Role::Label, "需授权").is_some(),
+        "401 MCP should display「需授权」badge"
+    );
+    assert!(
+        harness.find(Role::Button, "授权登录 MCP pubgm-qkb").is_some(),
+        "401 MCP should offer「授权登录」button in Config inspector"
+    );
+
+    // Settings → MCP also displays「需授权」and「授权登录」.
+    harness.app.settings_section = onez_desktop::app::SettingsSection::Mcp;
+    harness.app.navigate(Page::Settings);
+    harness.frame();
+    assert!(
+        harness.find(Role::Button, "授权登录 MCP pubgm-qkb").is_some(),
+        "401 MCP should offer「授权登录」button in Settings → MCP"
+    );
+
+    // Save a valid OAuth token to mcp-auth.json and re-probe -> turns green with query_code tool.
+    let store = onez_core::mcp::oauth::McpOAuthStore {
+        servers: [(
+            server_url.clone(),
+            onez_core::mcp::oauth::McpOAuthRecord {
+                server_url: server_url.clone(),
+                resource: server_url.clone(),
+                authorization_endpoint: format!("http://127.0.0.1:{port}/oauth2/authorize"),
+                token_endpoint: format!("http://127.0.0.1:{port}/oauth2/token"),
+                client_id: "test-client".into(),
+                client_secret: None,
+                scope: Some("openid".into()),
+                access_token: "valid-token".into(),
+                refresh_token: Some("refresh-token".into()),
+                expires_at_ms: None,
+            },
+        )]
+        .into_iter()
+        .collect(),
+    };
+    fs::write(
+        paths.mcp_auth_file(),
+        serde_json::to_string_pretty(&store).unwrap(),
+    )
+    .unwrap();
+    let cfg = onez_core::mcp::load_codebuddy_config(&paths)
+        .servers
+        .remove("pubgm-qkb")
+        .unwrap();
+    harness
+        .app
+        .probe_mcp_servers(vec![("pubgm-qkb".into(), cfg)], true);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        harness.frame();
+        if harness.find(Role::Label, "query_code").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        harness.find(Role::Label, "query_code").is_some(),
+        "authenticated MCP should show its tools in Settings → MCP"
+    );
+    assert!(
+        harness.find(Role::Button, "清除授权 MCP pubgm-qkb").is_some(),
+        "authenticated MCP should expose「清除授权」button"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = fs::remove_dir_all(root);
 }

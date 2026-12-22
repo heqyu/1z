@@ -280,6 +280,73 @@ impl OnezApp {
         }
     }
 
+    /// Catalog entry matching the configured `subagent.review.model`, if any.
+    pub fn review_subagent_model_info(&self) -> Option<ModelInfo> {
+        let target = self.config.subagent.review.model.as_deref()?.trim();
+        if target.is_empty() {
+            return None;
+        }
+        self.catalog
+            .iter()
+            .find(|model| model.key().eq_ignore_ascii_case(target))
+            .or_else(|| {
+                self.catalog.iter().find(|model| {
+                    model.id.eq_ignore_ascii_case(target) || model.name.eq_ignore_ascii_case(target)
+                })
+            })
+            .cloned()
+    }
+
+    /// Sets the fixed model used by `kind: "review"` subagents (`None` inherits the session model).
+    pub fn set_review_subagent_model(&mut self, model: Option<String>) {
+        let normalized = model
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        self.config.subagent.review.model = normalized;
+        if self.config.subagent.review.model.is_none() {
+            self.config.subagent.review.thinking_level = None;
+        } else if let Some(info) = self.review_subagent_model_info() {
+            let keeps_thinking = self
+                .config
+                .subagent
+                .review
+                .thinking_level
+                .as_deref()
+                .and_then(onez_core::config::parse_thinking_level)
+                .is_some_and(|level| info.thinking_levels.contains(&level));
+            if !keeps_thinking {
+                self.config.subagent.review.thinking_level = None;
+            }
+        }
+        self.save_config();
+    }
+
+    /// Sets the thinking level override used by `kind: "review"` subagents (`None` uses default).
+    pub fn set_review_subagent_thinking(&mut self, level: Option<ThinkingLevel>) {
+        self.config.subagent.review.thinking_level = level.map(|lvl| lvl.as_str().to_string());
+        self.save_config();
+    }
+
+    /// Writes a named review rule template into the active workspace's `.1z/review.md`.
+    pub fn apply_review_rule_template(&mut self, template_id: &str) -> Result<std::path::PathBuf, String> {
+        let templates = onez_core::subagent::list_review_rule_templates(&self.paths);
+        let template = templates
+            .iter()
+            .find(|item| item.id == template_id)
+            .ok_or_else(|| format!("找不到审查模板：{template_id}"))?;
+        let path = onez_core::subagent::apply_review_rule_template(&self.workspace, template)?;
+        self.selected_review_template = template.id.clone();
+        self.pending_toast = Some(format!("已加载审查模板「{}」到 .1z/review.md", template.title));
+        Ok(path)
+    }
+
+    /// Removes the active workspace's `.1z/review.md` review rules file.
+    pub fn clear_review_rules(&mut self) -> Result<(), String> {
+        onez_core::subagent::clear_project_review_rules(&self.workspace)?;
+        self.pending_toast = Some("已清除当前项目的代码审查规则".to_string());
+        Ok(())
+    }
+
     /// Current context usage of the active session: `(used tokens, model context window)`.
     /// The window is `0` when the selected model does not configure one.
     pub fn context_usage(&self) -> (u64, u64) {
@@ -326,11 +393,16 @@ impl OnezApp {
             .session
             .as_ref()
             .and_then(|session| session.goal.as_deref());
-        let disabled_mcps = self
+        let mcp_overrides = self
             .session
             .as_ref()
-            .map(|session| session.disabled_mcps.clone())
+            .map(|session| session.mcp_overrides.clone())
             .unwrap_or_default();
+        let mcp_key: String = mcp_overrides
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(",");
         let disabled_skills = self
             .session
             .as_ref()
@@ -354,8 +426,7 @@ impl OnezApp {
         let mode = self.current_mode();
         let mode_key = self.mode_cache_key();
         let key = format!(
-            "{mode_key}|{model}|{workspace}|{goal:?}|{}|{}|{skills_len}|{memory_len}|{files_len}|{used}|{window}|{}",
-            disabled_mcps.join(","),
+            "{mode_key}|{model}|{workspace}|{goal:?}|{mcp_key}|{}|{skills_len}|{memory_len}|{files_len}|{used}|{window}|{}",
             disabled_skills.join(","),
             self.session.as_ref().map_or(0, |session| session.messages.len()),
         );
@@ -367,8 +438,7 @@ impl OnezApp {
             }
         }
         let static_key = format!(
-            "{mode_key}|{model}|{workspace}|{goal:?}|{}|{}|{skills_len}|{memory_len}|{files_len}",
-            disabled_mcps.join(","),
+            "{mode_key}|{model}|{workspace}|{goal:?}|{mcp_key}|{}|{skills_len}|{memory_len}|{files_len}",
             disabled_skills.join(","),
         );
         let parts = match self.context_parts_cache.lock().ok().and_then(|cache| {
@@ -380,7 +450,7 @@ impl OnezApp {
             Some(parts) => parts,
             None => {
                 let mcp_config = onez_core::mcp::load_codebuddy_config(&self.paths);
-                let active_mcp = mcp_config.active_servers(&disabled_mcps);
+                let active_mcp = mcp_config.active_servers(&mcp_overrides);
                 let role = onez_core::mode::resolve_role(&self.config.role, &self.workspace);
                 let prompt = onez_core::agent::system_prompt_tokens_with(
                     &self.paths,
@@ -542,17 +612,21 @@ impl OnezApp {
             .session
             .as_ref()
             .and_then(|session| session.goal.as_deref());
-        let disabled_mcps = self
+        let mcp_overrides = self
             .session
             .as_ref()
-            .map(|session| session.disabled_mcps.clone())
+            .map(|session| session.mcp_overrides.clone())
             .unwrap_or_default();
         let disabled_skills = self
             .session
             .as_ref()
             .map(|session| session.disabled_skills.clone())
             .unwrap_or_default();
-        let disabled_key = disabled_mcps.join(",");
+        let mcp_key: String = mcp_overrides
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(",");
         let disabled_skills_key = disabled_skills.join(",");
         let skills_len: usize = self
             .context
@@ -580,7 +654,7 @@ impl OnezApp {
         let mode = self.current_mode();
         let mode_key = self.mode_cache_key();
         let key = format!(
-            "{mode_key}|{model}|{workspace}|{goal:?}|{disabled_key}|{disabled_skills_key}|{skills_len}|{memory_len}|{files_len}"
+            "{mode_key}|{model}|{workspace}|{goal:?}|{mcp_key}|{disabled_skills_key}|{skills_len}|{memory_len}|{files_len}"
         );
         if let Ok(cache) = self.context_overhead_cache.lock() {
             if let Some((cached_key, tokens)) = cache.as_ref() {
@@ -590,7 +664,7 @@ impl OnezApp {
             }
         }
         let mcp_config = onez_core::mcp::load_codebuddy_config(&self.paths);
-        let active_mcp = mcp_config.active_servers(&disabled_mcps);
+        let active_mcp = mcp_config.active_servers(&mcp_overrides);
         let role = onez_core::mode::resolve_role(&self.config.role, &self.workspace);
         let tokens = onez_core::agent::estimate_static_overhead_tokens_with(
             &self.paths,

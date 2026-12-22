@@ -68,6 +68,158 @@ pub struct SubagentRunRecord {
 const EXPLORE_TEMPLATE: &str = include_str!("../../../prompts/subagents/explore.md");
 const REVIEW_TEMPLATE: &str = include_str!("../../../prompts/subagents/review.md");
 
+const BUILTIN_REVIEW_RULE_TEMPLATES: &[(&str, &str)] = &[
+    (
+        "general",
+        include_str!("../../../prompts/subagents/review-templates/general.md"),
+    ),
+    (
+        "game-lua",
+        include_str!("../../../prompts/subagents/review-templates/game-lua.md"),
+    ),
+];
+
+/// A reusable review-rule template that can be loaded into `<workspace>/.1z/review.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewRuleTemplate {
+    /// Stable identifier (file stem, e.g. `"general"`, `"game-lua"`).
+    pub id: String,
+    /// Display title taken from the first `# Heading` line, falling back to `id`.
+    pub title: String,
+    /// Short one-line summary taken from the first body line.
+    pub description: String,
+    /// Markdown content written verbatim into `<workspace>/.1z/review.md`.
+    pub content: String,
+    /// True when loaded from `<1z home>/subagents/review-templates/` (new template or override).
+    pub is_user: bool,
+}
+
+/// Lists all available review rule templates: built-in templates first (overridden by repo or
+/// `~/.1z/subagents/review-templates/<id>.md` when present), followed by extra user templates
+/// sorted alphabetically by id.
+pub fn list_review_rule_templates(paths: &AppPaths) -> Vec<ReviewRuleTemplate> {
+    let mut templates: Vec<ReviewRuleTemplate> = BUILTIN_REVIEW_RULE_TEMPLATES
+        .iter()
+        .map(|(id, builtin)| {
+            let content = crate::prompt::repo_template_path(&format!(
+                "subagents/review-templates/{id}.md"
+            ))
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| (*builtin).to_string());
+            parse_review_rule_template(id, &content, false)
+        })
+        .collect();
+
+    let user_dir = paths.user_review_templates_dir();
+    if let Ok(entries) = std::fs::read_dir(&user_dir) {
+        let mut user_files: Vec<(String, String)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                if !path.is_file() {
+                    return None;
+                }
+                let is_md = path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+                if !is_md {
+                    return None;
+                }
+                let id = path.file_stem()?.to_str()?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let content = std::fs::read_to_string(&path).ok()?;
+                (!content.trim().is_empty()).then_some((id, content))
+            })
+            .collect();
+        user_files.sort_by(|a, b| a.0.cmp(&b.0));
+        for (id, content) in user_files {
+            let parsed = parse_review_rule_template(&id, &content, true);
+            if let Some(existing) = templates.iter_mut().find(|item| item.id == id) {
+                *existing = parsed;
+            } else {
+                templates.push(parsed);
+            }
+        }
+    }
+    templates
+}
+
+/// Reads `<workspace>/.1z/review.md` when present and non-empty.
+pub fn load_project_review_rules(workspace: &Path) -> Option<String> {
+    std::fs::read_to_string(AppPaths::project_review_rules_file(workspace))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+/// Writes `template` into `<workspace>/.1z/review.md`, creating `.1z/` if needed.
+pub fn apply_review_rule_template(
+    workspace: &Path,
+    template: &ReviewRuleTemplate,
+) -> Result<PathBuf, String> {
+    let target = AppPaths::project_review_rules_file(workspace);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    std::fs::write(&target, &template.content).map_err(|err| err.to_string())?;
+    Ok(target)
+}
+
+/// Removes `<workspace>/.1z/review.md` when present.
+pub fn clear_project_review_rules(workspace: &Path) -> Result<(), String> {
+    let target = AppPaths::project_review_rules_file(workspace);
+    match std::fs::remove_file(&target) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn parse_review_rule_template(id: &str, content: &str, is_user: bool) -> ReviewRuleTemplate {
+    let mut title: Option<String> = None;
+    let mut description = String::new();
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.chars().all(|c| matches!(c, '-' | '*' | '=')) {
+            continue;
+        }
+        if let Some(heading) = line.strip_prefix("# ") {
+            if title.is_none() {
+                let heading = heading.trim();
+                if !heading.is_empty() {
+                    title = Some(heading.to_string());
+                }
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        if description.is_empty() {
+            let cleaned = line
+                .trim_start_matches(['-', '*', '•', ' '])
+                .trim();
+            if !cleaned.is_empty() {
+                description = crate::util::truncate_chars(cleaned, 100);
+            }
+        }
+        if title.is_some() && !description.is_empty() {
+            break;
+        }
+    }
+    ReviewRuleTemplate {
+        id: id.to_string(),
+        title: title.unwrap_or_else(|| id.to_string()),
+        description,
+        content: content.to_string(),
+        is_user,
+    }
+}
+
 fn subagent_schema() -> Tool {
     Tool {
         name: SUBAGENT_TOOL.to_string(),
@@ -95,7 +247,7 @@ files, edit, manage memory or call other subagents. The prompt must be self-cont
                 "model": {
                     "type": "string",
                     "enum": ["fast", "inherit"],
-                    "description": "'fast' uses the Easy preset / lower thinking level (default for explore); 'inherit' uses the parent session model (default for review)."
+                    "description": "'fast' uses the Easy preset / lower thinking level (default for explore); 'inherit' uses the parent session model (for review, uses the configured review model when set in settings, otherwise the parent session model)."
                 }
             },
             "required": ["description", "prompt"],
@@ -277,38 +429,87 @@ fn parse_model(value: Option<&str>, kind: SubagentKind) -> Result<SubagentModel,
     }
 }
 
-fn resolve_child_binding(runtime: &SubagentRuntime, choice: SubagentModel) -> RunBinding {
+fn resolve_child_binding(
+    runtime: &SubagentRuntime,
+    kind: SubagentKind,
+    choice: SubagentModel,
+) -> RunBinding {
+    if kind == SubagentKind::Review && !runtime.turn_config.subagent.review.is_empty() {
+        return resolve_review_binding(runtime);
+    }
     match choice {
         SubagentModel::Inherit => runtime.parent_binding.clone(),
-        SubagentModel::Fast => {
-            let easy = &runtime.turn_config.presets.easy;
-            let mut binding = if runtime.parent_binding.provider.id() == "faux" {
-                runtime.parent_binding.clone()
-            } else if let Some(model) = easy
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|model| !model.is_empty())
-            {
-                let mut derived = runtime.turn_config.clone();
-                derived.select_model(model);
-                (runtime.resolver)(&derived).unwrap_or_else(|_| runtime.parent_binding.clone())
-            } else {
-                runtime.parent_binding.clone()
-            };
-            let levels = binding.model.supported_thinking_levels();
-            let level = easy
-                .thinking_level
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .and_then(parse_thinking_level)
-                .filter(|level| levels.contains(level))
-                .unwrap_or_else(|| preset_thinking_level(&levels, PresetLevel::Easy));
+        SubagentModel::Fast => resolve_fast_binding(runtime),
+    }
+}
+
+fn resolve_fast_binding(runtime: &SubagentRuntime) -> RunBinding {
+    let easy = &runtime.turn_config.presets.easy;
+    let mut binding = if runtime.parent_binding.provider.id() == "faux" {
+        runtime.parent_binding.clone()
+    } else if let Some(model) = easy
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+    {
+        let mut derived = runtime.turn_config.clone();
+        derived.select_model(model);
+        (runtime.resolver)(&derived).unwrap_or_else(|_| runtime.parent_binding.clone())
+    } else {
+        runtime.parent_binding.clone()
+    };
+    let levels = binding.model.supported_thinking_levels();
+    let level = easy
+        .thinking_level
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(parse_thinking_level)
+        .filter(|level| levels.contains(level))
+        .unwrap_or_else(|| preset_thinking_level(&levels, PresetLevel::Easy));
+    binding.thinking_level = level;
+    binding
+}
+
+fn resolve_review_binding(runtime: &SubagentRuntime) -> RunBinding {
+    if runtime.parent_binding.provider.id() == "faux" {
+        return runtime.parent_binding.clone();
+    }
+    let review = &runtime.turn_config.subagent.review;
+    let mut binding = if let Some(model) = review
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+    {
+        let mut derived = runtime.turn_config.clone();
+        derived.select_model(model);
+        match (runtime.resolver)(&derived) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                eprintln!(
+                    "subagent review model '{model}' unavailable, falling back to parent model: {err}"
+                );
+                return runtime.parent_binding.clone();
+            }
+        }
+    } else {
+        runtime.parent_binding.clone()
+    };
+    if let Some(level) = review
+        .thinking_level
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(parse_thinking_level)
+    {
+        let levels = binding.model.supported_thinking_levels();
+        if levels.contains(&level) {
             binding.thinking_level = level;
-            binding
         }
     }
+    binding
 }
 
 async fn execute_subagent(
@@ -331,7 +532,7 @@ async fn execute_subagent(
         permit = runtime.concurrency.clone().acquire_owned() => permit
             .map_err(|_| AgentError::Tool("子智能体并发控制已关闭".into()))?,
     };
-    let binding = resolve_child_binding(runtime, model_choice);
+    let binding = resolve_child_binding(runtime, kind, model_choice);
     let started = Instant::now();
 
     let env = Arc::new(OsExecutionEnv::with_cwd(runtime.workspace.clone()));
@@ -348,11 +549,15 @@ async fn execute_subagent(
         tools.push(Arc::new(crate::tools::WebSearchTool::new()));
     }
     let template = load_subagent_template(&runtime.paths, kind);
+    let review_rules = (kind == SubagentKind::Review)
+        .then(|| load_project_review_rules(&runtime.workspace))
+        .flatten();
     let system_prompt = render_subagent_template(
         &template,
         &runtime.workspace,
         &shell_name,
         &crate::util::today_date(),
+        review_rules.as_deref(),
     );
     let child_overhead = crate::util::estimate_tokens(&system_prompt)
         + tools
@@ -405,7 +610,7 @@ async fn execute_subagent(
         .build()
         .map_err(|err| AgentError::Tool(format!("无法创建子智能体：{err}")))?;
 
-    let mut progress = ChildProgress::new(kind, started);
+    let mut progress = ChildProgress::new(kind, binding.model.id.clone(), started);
     let mut rx = child_agent.subscribe();
     let user_message = AgentMessage::User(rpi_ai::types::UserMessage::new(
         rpi_ai::types::UserContent::Text(params.prompt),
@@ -729,6 +934,7 @@ struct ProgressStep {
 
 struct ChildProgress {
     kind: SubagentKind,
+    model_id: String,
     started: Instant,
     steps: Vec<ProgressStep>,
     step_by_call: HashMap<String, usize>,
@@ -744,9 +950,10 @@ struct ChildProgress {
 }
 
 impl ChildProgress {
-    fn new(kind: SubagentKind, started: Instant) -> Self {
+    fn new(kind: SubagentKind, model_id: String, started: Instant) -> Self {
         Self {
             kind,
+            model_id,
             started,
             steps: Vec::new(),
             step_by_call: HashMap::new(),
@@ -862,13 +1069,24 @@ impl ChildProgress {
     fn render_progress(&self) -> String {
         let step_number = self.model_calls.max(1);
         let elapsed = self.started.elapsed().as_secs_f64();
-        let mut out = format!(
-            "[{} · 第 {} 步 · {} 次工具 · {:.1}s]",
-            self.kind.label_zh(),
-            step_number,
-            self.tool_calls,
-            elapsed
-        );
+        let mut out = if self.model_id.is_empty() {
+            format!(
+                "[{} · 第 {} 步 · {} 次工具 · {:.1}s]",
+                self.kind.label_zh(),
+                step_number,
+                self.tool_calls,
+                elapsed
+            )
+        } else {
+            format!(
+                "[{} · {} · 第 {} 步 · {} 次工具 · {:.1}s]",
+                self.kind.label_zh(),
+                self.model_id,
+                step_number,
+                self.tool_calls,
+                elapsed
+            )
+        };
         let start = self.steps.len().saturating_sub(6);
         for step in &self.steps[start..] {
             out.push('\n');
@@ -1059,11 +1277,46 @@ fn load_subagent_template_from(candidates: &[PathBuf], builtin: &str) -> String 
         .unwrap_or_else(|| builtin.to_string())
 }
 
-fn render_subagent_template(template: &str, workspace: &Path, shell_tool: &str, date: &str) -> String {
-    template
+fn render_review_rules_section(rules: Option<&str>) -> String {
+    let Some(rules) = rules.map(str::trim).filter(|text| !text.is_empty()) else {
+        return String::new();
+    };
+    format!(
+        "## Project Review Rules\n\
+         The current workspace defines project-specific review rules in `.1z/review.md`. \
+         Enforce every applicable rule below with higher priority than generic preferences, \
+         and cite the violated rule when reporting findings.\n\n\
+         {rules}"
+    )
+}
+
+fn render_subagent_template(
+    template: &str,
+    workspace: &Path,
+    shell_tool: &str,
+    date: &str,
+    review_rules: Option<&str>,
+) -> String {
+    let rendered = template
         .replace("{{workspace}}", &workspace.to_string_lossy())
         .replace("{{shell_tool}}", shell_tool)
-        .replace("{{date}}", date)
+        .replace("{{date}}", date);
+    let section = render_review_rules_section(review_rules);
+    if rendered.contains("{{review_rules}}") {
+        if section.is_empty() {
+            rendered
+                .replace("\n{{review_rules}}", "")
+                .replace("{{review_rules}}", "")
+                .trim_end()
+                .to_string()
+        } else {
+            rendered.replace("{{review_rules}}", &format!("\n{section}"))
+        }
+    } else if !section.is_empty() {
+        format!("{}\n\n{section}", rendered.trim_end())
+    } else {
+        rendered
+    }
 }
 
 const FORBIDDEN_WRITE_COMMANDS: &[&str] = &[
@@ -1983,10 +2236,92 @@ mod tests {
             Path::new("/ws/project"),
             "fastsh",
             "2026-12-21",
+            None,
         );
         assert!(rendered.contains("/ws/project"));
         assert!(rendered.contains("fastsh"));
         assert!(rendered.contains("2026-12-21"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn review_rule_templates_load_override_apply_and_inject_into_review_prompt() {
+        let root = std::env::temp_dir().join(format!(
+            "1z-review-rules-test-{}",
+            crate::util::new_id("t")
+        ));
+        let paths = AppPaths::at(root.join("home"));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let builtins = list_review_rule_templates(&paths);
+        let ids: Vec<&str> = builtins.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["general", "game-lua"]);
+        assert!(builtins.iter().all(|t| !t.is_user && !t.title.is_empty() && !t.description.is_empty()));
+
+        // User templates can both add new templates and override built-in ones.
+        let user_dir = paths.user_review_templates_dir();
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(
+            user_dir.join("general.md"),
+            "# 自定义通用审查\n\n团队定制规则。\n",
+        )
+        .unwrap();
+        std::fs::write(
+            user_dir.join("custom-cpp.md"),
+            "# UE C++ 审查\n\n关注 UPROPERTY 与 GC。\n",
+        )
+        .unwrap();
+        let merged = list_review_rule_templates(&paths);
+        let merged_ids: Vec<&str> = merged.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(merged_ids, vec!["general", "game-lua", "custom-cpp"]);
+        assert!(merged[0].is_user);
+        assert_eq!(merged[0].title, "自定义通用审查");
+        assert!(!merged[1].is_user);
+        assert!(merged[2].is_user);
+        assert_eq!(merged[2].title, "UE C++ 审查");
+
+        // Apply `game-lua` template to workspace and verify disk load & prompt injection.
+        assert!(load_project_review_rules(&workspace).is_none());
+        let written = apply_review_rule_template(&workspace, &merged[1]).unwrap();
+        assert_eq!(written, AppPaths::project_review_rules_file(&workspace));
+        let loaded = load_project_review_rules(&workspace).unwrap();
+        assert!(loaded.contains("游戏客户端 Lua"));
+
+        let without_rules = render_subagent_template(
+            REVIEW_TEMPLATE,
+            &workspace,
+            "fastsh",
+            "2026-12-22",
+            None,
+        );
+        assert!(!without_rules.contains("{{review_rules}}"));
+        assert!(!without_rules.contains("## Project Review Rules"));
+
+        let with_rules = render_subagent_template(
+            REVIEW_TEMPLATE,
+            &workspace,
+            "fastsh",
+            "2026-12-22",
+            Some(&loaded),
+        );
+        assert!(with_rules.contains("## Project Review Rules"));
+        assert!(with_rules.contains("游戏客户端 Lua"));
+        assert!(!with_rules.contains("{{review_rules}}"));
+
+        // Custom review prompt without placeholder still gets the project rules appended.
+        let custom_without_placeholder = render_subagent_template(
+            "Custom review prompt for {{workspace}}",
+            &workspace,
+            "fastsh",
+            "2026-12-22",
+            Some("RULE-42: forbid raw unwrap"),
+        );
+        assert!(custom_without_placeholder.contains("## Project Review Rules"));
+        assert!(custom_without_placeholder.contains("RULE-42"));
+
+        clear_project_review_rules(&workspace).unwrap();
+        assert!(load_project_review_rules(&workspace).is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2020,7 +2355,11 @@ mod tests {
 
     #[test]
     fn child_progress_step_number_never_decreases_when_tool_finishes() {
-        let mut progress = ChildProgress::new(SubagentKind::Explore, Instant::now());
+        let mut progress = ChildProgress::new(
+            SubagentKind::Explore,
+            "m-fast".to_string(),
+            Instant::now(),
+        );
         progress.model_calls = 1;
         progress.steps.push(ProgressStep {
             status: StepStatus::Pending,
@@ -2028,6 +2367,7 @@ mod tests {
         });
         let while_running = progress.render_progress();
         assert!(while_running.contains("第 1 步"), "{while_running}");
+        assert!(while_running.contains("m-fast"), "{while_running}");
         progress.steps[0].status = StepStatus::Done;
         progress.tool_calls = 1;
         let after_done = progress.render_progress();
@@ -2103,16 +2443,105 @@ mod tests {
         };
 
         // Without an explicit Easy preset model, reuse the parent binding directly.
-        let resolved = resolve_child_binding(&runtime, SubagentModel::Fast);
+        let resolved = resolve_child_binding(&runtime, SubagentKind::Explore, SubagentModel::Fast);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(resolved.model.id, "m-parent");
         assert_eq!(resolved.thinking_level, rpi_ai::ThinkingLevel::Off);
 
         // With an explicit Easy preset model, resolve through the provided resolver.
         runtime.turn_config.presets.easy.model = Some("m-easy".into());
-        let resolved = resolve_child_binding(&runtime, SubagentModel::Fast);
+        let resolved = resolve_child_binding(&runtime, SubagentKind::Explore, SubagentModel::Fast);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(resolved.model.id, "m-easy");
         assert_eq!(resolved.thinking_level, rpi_ai::ThinkingLevel::Off);
+    }
+
+    #[test]
+    fn review_child_binding_uses_configured_review_model_and_falls_back_to_parent() {
+        let faux = rpi_ai::providers::faux::FauxProvider::new(
+            rpi_ai::providers::faux::FauxScript::new(),
+        );
+        let mut parent_model = faux.default_model().clone();
+        parent_model.id = "m-parent".to_string();
+        parent_model.provider = "custom".to_string();
+        parent_model.reasoning = true;
+        let mut review_model = parent_model.clone();
+        review_model.id = "m-review".to_string();
+        let provider: Arc<dyn rpi_ai::Provider> = Arc::new(DummyProvider {
+            id: "custom".to_string(),
+            models: vec![parent_model.clone(), review_model.clone()],
+        });
+        let parent_binding = RunBinding {
+            provider: provider.clone(),
+            model: parent_model,
+            thinking_level: rpi_ai::ThinkingLevel::Medium,
+        };
+        let review_binding = RunBinding {
+            provider: provider.clone(),
+            model: review_model,
+            thinking_level: rpi_ai::ThinkingLevel::Low,
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_bg = calls.clone();
+        let mut runtime = SubagentRuntime {
+            paths: AppPaths::at(std::env::temp_dir().join("1z-subagent-review-test")),
+            workspace: std::env::temp_dir(),
+            session_id: "s1".into(),
+            turn_request_id: "r1".into(),
+            parent_binding,
+            turn_config: AppConfig::default(),
+            resolver: Arc::new(move |cfg| {
+                calls_bg.fetch_add(1, Ordering::SeqCst);
+                if cfg.default_model.as_deref() == Some("m-review") {
+                    Ok(review_binding.clone())
+                } else {
+                    Err("model not available".to_string())
+                }
+            }),
+            parent_budget: 100_000,
+            concurrency: Arc::new(tokio::sync::Semaphore::new(SUBAGENT_CONCURRENCY)),
+        };
+
+        // Default (unset): review inherits the parent binding without invoking the resolver.
+        let resolved = resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Inherit);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(resolved.model.id, "m-parent");
+        assert_eq!(resolved.thinking_level, rpi_ai::ThinkingLevel::Medium);
+
+        // Configured review model: resolves via resolver and respects its default thinking level;
+        // takes precedence even if the model argument is `fast`, while `explore` is unaffected.
+        runtime.turn_config.subagent.review.model = Some("m-review".into());
+        let resolved = resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Inherit);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(resolved.model.id, "m-review");
+        assert_eq!(resolved.thinking_level, rpi_ai::ThinkingLevel::Low);
+
+        let resolved_fast =
+            resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Fast);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(resolved_fast.model.id, "m-review");
+
+        let explore = resolve_child_binding(&runtime, SubagentKind::Explore, SubagentModel::Inherit);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(explore.model.id, "m-parent");
+
+        // Explicit review thinking level overrides the resolved model's default when supported.
+        runtime.turn_config.subagent.review.thinking_level = Some("high".into());
+        let resolved = resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Inherit);
+        assert_eq!(resolved.model.id, "m-review");
+        assert_eq!(resolved.thinking_level, rpi_ai::ThinkingLevel::High);
+
+        // Unavailable / missing review model falls back cleanly to the parent binding unchanged.
+        runtime.turn_config.subagent.review.model = Some("missing-provider/ghost".into());
+        let fallback = resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Inherit);
+        assert_eq!(fallback.model.id, "m-parent");
+        assert_eq!(fallback.thinking_level, rpi_ai::ThinkingLevel::Medium);
+
+        // Thinking-level-only override (no model set) keeps the parent model with the configured level.
+        runtime.turn_config.subagent.review.model = None;
+        runtime.turn_config.subagent.review.thinking_level = Some("high".into());
+        let tuned = resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Inherit);
+        assert_eq!(tuned.model.id, "m-parent");
+        assert_eq!(tuned.thinking_level, rpi_ai::ThinkingLevel::High);
     }
 }

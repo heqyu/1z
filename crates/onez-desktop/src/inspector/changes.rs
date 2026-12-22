@@ -210,9 +210,10 @@ impl OnezApp {
         if let Some(file) = rollback_file {
             match self.rollback_changed_file(&file) {
                 Ok(()) => {
+                    let active_id = self.active_session_id();
                     self.changes_cache = None;
                     self.changes_selected = None;
-                    self.diff_view = None;
+                    self.mark_diff_view_rolled_back(active_id.as_deref(), Some(&file.path));
                     self.pending_toast = Some(format!("已回滚 {}", file_basename(&file.path)));
                 }
                 Err(err) => self.pending_toast = Some(format!("回滚失败：{err}")),
@@ -228,9 +229,12 @@ impl OnezApp {
                 }
             }
             if errors.is_empty() {
+                let active_id = self.active_session_id();
                 self.changes_cache = None;
                 self.changes_selected = None;
-                self.diff_view = None;
+                for file in &files {
+                    self.mark_diff_view_rolled_back(active_id.as_deref(), Some(&file.path));
+                }
                 self.pending_toast = Some(format!("已回滚本轮 {count} 个文件"));
             } else {
                 self.pending_toast = Some(format!("部分回滚失败：{}", errors.join("；")));
@@ -246,15 +250,7 @@ impl OnezApp {
     }
 
     pub(super) fn rollback_changed_file(&mut self, file: &ChangedFile) -> Result<(), String> {
-        let target = resolve_workspace_path(&self.workspace, &file.path);
-        if file.existed_before {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-            }
-            fs::write(&target, file.old.as_bytes()).map_err(|err| err.to_string())?;
-        } else if target.exists() {
-            fs::remove_file(&target).map_err(|err| err.to_string())?;
-        }
+        rollback_file_in_workspace(&self.workspace, file)?;
         self.rolled_back_paths.insert(file.path.clone());
         Ok(())
     }
@@ -267,6 +263,20 @@ impl OnezApp {
             }
             Err(err) => Err(format!("无法生成 Diff：{err}")),
         }
+    }
+
+    pub(super) fn write_and_launch_diff(
+        &self,
+        session_id: &str,
+        path: &str,
+        old: &str,
+        new: &str,
+    ) -> Result<(), String> {
+        let (old_path, new_path, diff_path) =
+            write_diff_pair(&self.paths, session_id, path, old, new)
+                .map_err(|err| format!("无法生成 Diff：{err}"))?;
+        launch_diff(&self.config.diff_command, &old_path, &new_path, &diff_path)
+            .map_err(|err| format!("无法打开 Diff：{err}"))
     }
 
     fn write_diff_files(
@@ -332,17 +342,43 @@ impl OnezApp {
                 .map(|file| (file.old.clone(), file.new.clone()))
                 .ok_or_else(|| "没有可打开的变更".to_string())?,
         };
-        let dir = file_diff::open_dir(&self.paths, &session.id, path);
-        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
-        let old_path = dir.join("old.txt");
-        let new_path = dir.join("new.txt");
-        let diff_path = dir.join("change.diff");
-        fs::write(&old_path, &old).map_err(|err| err.to_string())?;
-        fs::write(&new_path, &new).map_err(|err| err.to_string())?;
-        fs::write(&diff_path, file_diff::unified_patch(path, &old, &new))
-            .map_err(|err| err.to_string())?;
-        Ok((old_path, new_path, diff_path))
+        write_diff_pair(&self.paths, &session.id, path, &old, &new)
     }
+}
+
+pub(super) fn rollback_file_in_workspace(
+    workspace: &Path,
+    file: &ChangedFile,
+) -> Result<(), String> {
+    let target = resolve_workspace_path(workspace, &file.path);
+    if file.existed_before {
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        fs::write(&target, file.old.as_bytes()).map_err(|err| err.to_string())?;
+    } else if target.exists() {
+        fs::remove_file(&target).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+fn write_diff_pair(
+    paths: &onez_core::paths::AppPaths,
+    session_id: &str,
+    path: &str,
+    old: &str,
+    new: &str,
+) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+    let dir = file_diff::open_dir(paths, session_id, path);
+    fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let old_path = dir.join("old.txt");
+    let new_path = dir.join("new.txt");
+    let diff_path = dir.join("change.diff");
+    fs::write(&old_path, old).map_err(|err| err.to_string())?;
+    fs::write(&new_path, new).map_err(|err| err.to_string())?;
+    fs::write(&diff_path, file_diff::unified_patch(path, old, new))
+        .map_err(|err| err.to_string())?;
+    Ok((old_path, new_path, diff_path))
 }
 
 fn changes_turn_header(

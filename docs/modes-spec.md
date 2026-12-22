@@ -78,8 +78,9 @@ PTC 没有记忆工具，记忆以磁盘上的 Markdown 文件呈现：段落说
 ### 3.2 只读子智能体 `subagent`
 
 - 仅在 `collab` 启用，模型可把大范围代码探索（`kind: "explore"`，默认）或独立审阅（`kind: "review"`）委派给一次性隔离上下文的子智能体；同一轮可并行派发多个，单轮并发上限 4（`SUBAGENT_CONCURRENCY`）。
+- `kind: "review"` 优先使用 `~/.1z/config.json` 中 `subagent.review`（桌面「设置 → 模型 → 代码审查子智能体」）配置的固定模型与思考强度；未配置或模型/凭证不可用时自动回退到父会话当前模型。
 - 子智能体只注册 `read`、平台 shell 工具和（仅 `explore`）`web_search`；绝不注册 `write`、`edit`、`todo_write`、记忆工具、MCP 或 `subagent` 自身（严格单层）。
-- 子任务提示词按 `~/.1z/subagents/<kind>.md` → 仓库 `prompts/subagents/<kind>.md` → 内置模板加载，支持 `{{workspace}}` / `{{shell_tool}}` / `{{date}}` 占位符。
+- 子任务提示词按 `~/.1z/subagents/<kind>.md` → 仓库 `prompts/subagents/<kind>.md` → 内置模板加载，支持 `{{workspace}}` / `{{shell_tool}}` / `{{date}}` 占位符；`review` 还会读取当前工作区的 `<workspace>/.1z/review.md` 注入到 `{{review_rules}}`（缺失占位符时追加末尾），内置 `general` / `game-lua` 规则模板并支持 `~/.1z/subagents/review-templates/*.md` 自定义模板，可在右侧「配置」页一键加载或编辑。
 - shell 只读硬拦截（`validate_readonly_shell_command`）拒绝输出重定向、命令替换/子 shell、写删命令、原地编辑、构建/脚本执行器与非白名单命令。
 - 子任务仅限制轮次上限（500，不限制工具调用次数），并受兜底超时（20m / 1200s）与子上下文预算（不超过 200K）约束；轮次上限软停允许最后一轮总结，父任务中止/超时会级联取消并中止子任务；每次调用结果以 JSONL 追加记录到 `~/.1z/subagent-runs.jsonl`（含 `turns`、`tool_calls`、Token、耗时与 `outcome`）。
 - 执行步骤经 `on_update` 节流推送为工具行进度并随 `ToolExecutionUpdate` 同步到重连快照；子任务 `usage` 与结构化 `details`（`kind` / `model` / `model_calls` / `model_ms` / `tool_calls` / `tool_failures` / `elapsed_ms` / `truncated` / `hit_limit`）写入 `ToolResultMessage`，计入轨迹统计但不计入主会话上下文进度条。

@@ -511,8 +511,18 @@ fn coordinate(
                         run.streaming = Some((**message).clone());
                     }
                     AgentEvent::MessageEnd { message, .. } => {
-                        if matches!(message, AgentMessage::Assistant(_)) {
-                            run.streaming = None;
+                        match message {
+                            AgentMessage::Assistant(_) => {
+                                run.streaming = None;
+                            }
+                            AgentMessage::User(_) => {
+                                if let Some(pos) =
+                                    run.pending_steers.iter().position(|m| m == message)
+                                {
+                                    run.pending_steers.remove(pos);
+                                }
+                            }
+                            _ => {}
                         }
                         run.retry_notice = None;
                     }
@@ -583,12 +593,14 @@ fn coordinate(
         UiEvent::TurnSettled {
             session_id,
             messages,
-            ..
+            aborted,
+            error,
         }
         | UiEvent::RunFinished {
             session_id,
             messages,
-            ..
+            aborted,
+            error,
         } => {
             let finished = matches!(event, UiEvent::RunFinished { .. });
             let Some(handle) = hub.active_session(session_id) else {
@@ -647,6 +659,12 @@ fn coordinate(
                     run.streaming = None;
                     run.tools.clear();
                     run.retry_notice = None;
+                    if *aborted || error.is_some() {
+                        run.pending_steers.clear();
+                    } else {
+                        run.pending_steers
+                            .retain(|pending| !messages.iter().any(|m| m == pending));
+                    }
                 }
             });
         }
@@ -739,28 +757,19 @@ fn coordinate(
                 state.active_sessions.remove(session_id);
             });
         }
-        UiEvent::QueueChanged {
+        UiEvent::Steered {
             session_id,
-            queue,
-            editing,
+            message,
         } => {
-            let mut events = Vec::new();
-            if let Some(wire) = wire {
-                events.push(wire);
-            }
+            // Broadcast immediately for the pending steer bubble and track in RunSnapshot
+            // for reconnecting clients; persistence happens when the agent emits the injected
+            // user message in its real transcript position.
+            let events: Vec<UiEventWire> = wire.into_iter().collect();
             hub.mutate_and_send_all(events, |state| {
                 if let Some(run) = state.runs.get_mut(session_id) {
-                    run.queue.clone_from(queue);
-                    run.editing = *editing;
+                    run.pending_steers.push(message.clone());
                 }
             });
-        }
-        UiEvent::Steered { .. } => {
-            // Broadcast immediately for the optimistic UI bubble; persistence happens when the
-            // agent emits the injected user message in its real transcript position.
-            if let Some(wire) = wire {
-                hub.mutate_and_send_all(vec![wire], |_| {});
-            }
         }
         UiEvent::MemoryChanged => {
             if let Some(wire) = wire {

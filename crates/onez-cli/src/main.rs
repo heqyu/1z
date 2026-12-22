@@ -100,7 +100,7 @@ fn run_turn(
         workspace,
         prompt,
         Vec::new(),
-        session.disabled_mcps.clone(),
+        session.mcp_overrides.clone(),
         session.disabled_skills.clone(),
         None,
         SessionModelConfig::default(),

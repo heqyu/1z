@@ -1,8 +1,8 @@
 //! Apply daemon snapshots, agent events and incremental transcript updates.
 
 use super::{
-    content_blocks_text, tool_result_text, AppEvent, OnezApp, Page, QueueEdit, RunUi, ToolStatus,
-    ToolUi,
+    content_blocks_text, tool_result_text, AppEvent, McpProbeState, OnezApp, Page, RunUi,
+    ToolStatus, ToolUi,
 };
 use cpui::Ui;
 use onez_core::agent::UiEvent;
@@ -27,6 +27,93 @@ impl OnezApp {
                 AppEvent::Snapshot(snapshot) => self.apply_snapshot(snapshot),
                 AppEvent::Ui(event) => self.handle_event(event),
                 AppEvent::DaemonRestartDone => self.finish_pending_daemon_restart(),
+                AppEvent::McpProbed { generation, result } => {
+                    self.on_mcp_probed(generation, result);
+                }
+                AppEvent::McpAuthUrl {
+                    generation,
+                    server_id,
+                    url,
+                } => {
+                    self.on_mcp_auth_url(generation, server_id, url);
+                }
+                AppEvent::McpAuthFinished {
+                    generation,
+                    server_id,
+                    result,
+                } => {
+                    self.on_mcp_auth_finished(generation, server_id, result);
+                }
+            }
+        }
+    }
+
+    fn on_mcp_probed(&mut self, generation: u64, result: onez_core::mcp::McpProbeResult) {
+        let Some(entry) = self.mcp_probes.get_mut(&result.server_id) else {
+            return;
+        };
+        if entry.generation != generation {
+            return;
+        }
+        entry.state = match result.error {
+            Some(error) if result.auth_required => McpProbeState::AuthRequired {
+                error,
+                resource_metadata: result.resource_metadata,
+                latency_ms: result.latency_ms,
+            },
+            Some(error) => McpProbeState::Failed {
+                error,
+                latency_ms: result.latency_ms,
+            },
+            None => McpProbeState::Ready {
+                tools: result.tools,
+                latency_ms: result.latency_ms,
+            },
+        };
+    }
+
+    fn on_mcp_auth_url(&mut self, generation: u64, server_id: String, url: String) {
+        let Some(entry) = self.mcp_probes.get_mut(&server_id) else {
+            return;
+        };
+        if entry.generation != generation {
+            return;
+        }
+        entry.state = McpProbeState::Authorizing {
+            authorize_url: Some(url),
+        };
+    }
+
+    fn on_mcp_auth_finished(
+        &mut self,
+        generation: u64,
+        server_id: String,
+        result: Result<(), String>,
+    ) {
+        let Some(config) = self
+            .mcp_probes
+            .get(&server_id)
+            .filter(|entry| entry.generation == generation)
+            .map(|entry| entry.config.clone())
+        else {
+            return;
+        };
+        self.mcp_auth_handles.remove(&server_id);
+        match result {
+            Ok(()) => {
+                self.pending_toast = Some(format!("MCP 服务 \"{server_id}\" 授权成功，正在检测工具…"));
+                self.probe_mcp_servers(vec![(server_id, config)], true);
+            }
+            Err(error) => {
+                if let Some(entry) = self.mcp_probes.get_mut(&server_id) {
+                    if entry.generation == generation {
+                        entry.state = McpProbeState::AuthRequired {
+                            error,
+                            resource_metadata: None,
+                            latency_ms: 0,
+                        };
+                    }
+                }
             }
         }
     }
@@ -63,22 +150,14 @@ impl OnezApp {
                     )
                 })
                 .collect();
-            let queue_open = !run.queue.is_empty();
-            let queue_edit = run.editing.and_then(|index| {
-                run.queue.get(index).map(|text| QueueEdit {
-                    index,
-                    text: text.clone(),
-                })
-            });
             self.runs.insert(
                 run.session_id,
                 RunUi {
                     streaming: run.streaming,
                     tools,
-                    queue: run.queue,
-                    queue_open,
-                    queue_edit,
+                    pending_steers: run.pending_steers,
                     retry_notice: run.retry_notice,
+                    ..RunUi::default()
                 },
             );
         }
@@ -92,13 +171,19 @@ impl OnezApp {
             UiEvent::TurnSettled {
                 session_id,
                 messages,
-                aborted: _,
+                aborted,
                 error,
             } => {
                 if let Some(run) = self.runs.get_mut(&session_id) {
                     run.streaming = None;
                     run.tools.clear();
                     run.retry_notice = None;
+                    if aborted || error.is_some() {
+                        run.pending_steers.clear();
+                    } else {
+                        run.pending_steers
+                            .retain(|pending| !messages.iter().any(|m| m == pending));
+                    }
                 }
                 if let Some(err) = error {
                     self.run_errors.insert(session_id.clone(), err);
@@ -166,47 +251,15 @@ impl OnezApp {
                 self.runs.remove(&session_id);
                 self.run_errors.insert(session_id, error);
             }
-            UiEvent::QueueChanged {
-                session_id,
-                queue,
-                editing,
-            } => {
-                if let Some(run) = self.runs.get_mut(&session_id) {
-                    let had_items = !run.queue.is_empty();
-                    if !queue.is_empty() && !had_items {
-                        run.queue_open = true;
-                    }
-                    run.queue = queue;
-                    if run.queue.is_empty() {
-                        run.queue_open = false;
-                    }
-                    match editing {
-                        Some(index) => {
-                            if let Some(edit) = run.queue_edit.as_mut() {
-                                edit.index = index;
-                            }
-                        }
-                        None => run.queue_edit = None,
-                    }
-                }
-            }
             UiEvent::Steered {
                 session_id,
                 message,
             } => {
-                let mut inserted = false;
-                if let Some(session) = self.session.as_mut() {
-                    if session.id == session_id
-                        && !session.messages.iter().any(|existing| existing == &message)
-                    {
-                        session.messages.push(message.clone());
-                        session.refresh_title_from_messages();
-                        inserted = true;
-                    }
-                }
-                if inserted {
-                    self.pending_steered.push((session_id, message));
-                }
+                self.runs
+                    .entry(session_id)
+                    .or_default()
+                    .pending_steers
+                    .push(message);
             }
             UiEvent::MemoryChanged => {
                 self.reload_context();
@@ -341,8 +394,6 @@ impl OnezApp {
     }
 
     fn apply_messages(&mut self, session_id: &str, messages: Vec<AgentMessage>) {
-        self.pending_steered
-            .retain(|(pending_session, _)| pending_session != session_id);
         if self
             .session
             .as_ref()
@@ -362,24 +413,18 @@ impl OnezApp {
         self.refresh_summaries();
     }
 
-    /// Returns true when `message` was already rendered optimistically via [`UiEvent::Steered`],
-    /// consuming the pending marker so the injected `MessageEnd` does not add a duplicate bubble.
-    fn consume_pending_steered(&mut self, session_id: &str, message: &AgentMessage) -> bool {
-        if let Some(index) =
-            self.pending_steered
-                .iter()
-                .position(|(pending_session, pending_message)| {
-                    pending_session == session_id && pending_message == message
-                })
-        {
-            self.pending_steered.remove(index);
-            true
-        } else {
-            false
-        }
-    }
-
     fn on_agent_event(&mut self, session_id: &str, event: AgentEvent) {
+        if let AgentEvent::MessageEnd {
+            message: message @ AgentMessage::User(_),
+            ..
+        } = &event
+        {
+            if let Some(run) = self.runs.get_mut(session_id) {
+                if let Some(pos) = run.pending_steers.iter().position(|m| m == message) {
+                    run.pending_steers.remove(pos);
+                }
+            }
+        }
         let active = self
             .session
             .as_ref()
@@ -388,6 +433,11 @@ impl OnezApp {
             return;
         }
         match event {
+            AgentEvent::TurnStart => {
+                if let Some(run) = self.runs.get_mut(session_id) {
+                    run.begin_model_stream(util::now_ms());
+                }
+            }
             AgentEvent::RetryScheduled {
                 attempt,
                 max_retries,
@@ -395,6 +445,7 @@ impl OnezApp {
                 error,
             } => {
                 if let Some(run) = self.runs.get_mut(session_id) {
+                    run.finish_model_stream();
                     run.retry_notice = Some(format!(
                         "请求失败，{:.1} 秒后重试（{attempt}/{max_retries}）：{error}",
                         delay_ms as f64 / 1000.0
@@ -405,6 +456,7 @@ impl OnezApp {
                 if let Some(run) = self.runs.get_mut(session_id) {
                     run.retry_notice = None;
                     if let AgentMessage::Assistant(assistant) = &message {
+                        run.begin_model_stream(util::now_ms());
                         run.streaming = Some((**assistant).clone());
                     }
                 }
@@ -412,6 +464,7 @@ impl OnezApp {
             AgentEvent::MessageUpdate { message, .. } => {
                 if let Some(run) = self.runs.get_mut(session_id) {
                     run.retry_notice = None;
+                    run.record_stream_update(&message, util::now_ms());
                     run.streaming = Some((*message).clone());
                 }
             }
@@ -419,6 +472,7 @@ impl OnezApp {
                 AgentMessage::Assistant(assistant) => {
                     if let Some(run) = self.runs.get_mut(session_id) {
                         run.streaming = None;
+                        run.finish_model_stream();
                     }
                     if let Some(session) = self.session.as_mut() {
                         session.messages.push(AgentMessage::Assistant(assistant));
@@ -436,21 +490,16 @@ impl OnezApp {
                                 tool.output = content_blocks_text(&result.content);
                             }
                         }
+                        run.refresh_tool_phase();
                     }
                     if let Some(session) = self.session.as_mut() {
                         session.messages.push(AgentMessage::ToolResult(result));
                     }
                 }
                 AgentMessage::User(user) => {
-                    // The turn's prompt enters through its MessageEnd event; a steered message is
-                    // rendered immediately from UiEvent::Steered and skipped here to avoid a
-                    // duplicate bubble when the agent injects it.
-                    let user_message = AgentMessage::User(user);
-                    if !self.consume_pending_steered(session_id, &user_message) {
-                        if let Some(session) = self.session.as_mut() {
-                            session.messages.push(user_message);
-                            session.refresh_title_from_messages();
-                        }
+                    if let Some(session) = self.session.as_mut() {
+                        session.messages.push(AgentMessage::User(user));
+                        session.refresh_title_from_messages();
                     }
                 }
                 AgentMessage::Custom(_) => {}
@@ -461,6 +510,7 @@ impl OnezApp {
                 args,
             } => {
                 if let Some(run) = self.runs.get_mut(session_id) {
+                    run.begin_tool_phase(util::now_ms());
                     run.tools.insert(
                         tool_call_id,
                         ToolUi {
@@ -508,10 +558,10 @@ impl OnezApp {
                     if !text.is_empty() {
                         entry.output = text;
                     }
+                    run.refresh_tool_phase();
                 }
             }
             AgentEvent::AgentStart
-            | AgentEvent::TurnStart
             | AgentEvent::TurnEnd { .. }
             | AgentEvent::AgentEnd { .. } => {}
         }

@@ -78,6 +78,12 @@ impl OnezApp {
             index = next;
         }
 
+        if let Some(run) = run.as_ref() {
+            for message in &run.pending_steers {
+                self.pending_steer_bubble(ui, message);
+            }
+        }
+
         // Run error banner.
         if let Some(err) = self.run_errors.get(&session_id).cloned() {
             ui.container(
@@ -191,6 +197,49 @@ impl OnezApp {
                 self.expanded_items.insert(key);
             }
         }
+    }
+
+    fn pending_steer_bubble(&self, ui: &mut Ui, message: &AgentMessage) {
+        let t = ui.theme();
+        let AgentMessage::User(user) = message else {
+            return;
+        };
+        let raw = user_message_text(user);
+        let shown = display_user_text(&raw);
+        let invoked = skill_invocation_display(&raw);
+        let skill_name = invoked
+            .as_deref()
+            .and_then(|text| text.strip_prefix('/'))
+            .map(|text| text.split_whitespace().next().unwrap_or(text).to_string());
+        ui.column().w_fill().gap(4).items_end().children(|ui| {
+            ui.container(
+                Style::column()
+                    .bg(theme::user_bubble(&t))
+                    .rounded(14)
+                    .px(14)
+                    .py(10)
+                    .max_w(640),
+            )
+            .children(|ui| {
+                if let Some(name) = &skill_name {
+                    ui.row().gap(6).items_center().pb(4).children(|ui| {
+                        widgets::tag(ui, "技能", t.accent);
+                        ui.text(name).text_sm().font_medium().muted();
+                    });
+                }
+                if !shown.trim().is_empty() {
+                    ui.text(&shown)
+                        .selectable()
+                        .line_height(22.0)
+                        .font(theme::CHAT_FONT)
+                        .w_fill();
+                }
+            });
+            ui.row().gap(4).items_center().children(|ui| {
+                ui.icon(IconName::Send).size(11).text_color(t.muted);
+                ui.text("待注入").text_size(11.0).muted();
+            });
+        });
     }
 
     fn user_bubble(

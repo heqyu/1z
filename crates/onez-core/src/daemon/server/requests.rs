@@ -47,7 +47,7 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
             workspace,
             text,
             images,
-            disabled_mcps,
+            mcp_overrides,
             disabled_skills,
             rewind_to,
             model_config,
@@ -65,7 +65,7 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
                 if session.workspace.is_empty() {
                     session.workspace = workspace.to_string_lossy().to_string();
                 }
-                session.disabled_mcps = disabled_mcps.clone();
+                session.mcp_overrides = mcp_overrides.clone();
                 session.disabled_skills = disabled_skills.clone();
                 // Keep the session's remembered model choices when the run carries none
                 // (legacy clients), otherwise store the client's per-session snapshot.
@@ -104,7 +104,7 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
                 images,
                 config,
                 model_config: session.model_config.clone(),
-                disabled_mcps,
+                mcp_overrides,
                 disabled_skills,
                 mode: session.mode,
                 mode_state: session.mode_state.clone(),
@@ -126,46 +126,8 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
             });
             Ok(Response::Ok)
         }
-        Request::QueueMessage { session_id, text } => {
-            state.service.queue_message(&session_id, text)?;
-            Ok(Response::Ok)
-        }
-        Request::CancelQueued { session_id, index } => {
-            state.service.cancel_queued(&session_id, index)?;
-            Ok(Response::Ok)
-        }
-        Request::SteerQueued { session_id, index } => {
-            state.service.steer_queued(&session_id, index)?;
-            Ok(Response::Ok)
-        }
-        Request::InterruptQueued { session_id, index } => {
-            state.service.interrupt_queued(&session_id, index)?;
-            Ok(Response::Ok)
-        }
-        Request::BeginEditQueued {
-            session_id,
-            index,
-            expected,
-        } => {
-            state
-                .service
-                .begin_edit_queued(&session_id, index, &expected)?;
-            Ok(Response::Ok)
-        }
-        Request::CommitEditQueued {
-            session_id,
-            index,
-            text,
-        } => {
-            state.service.commit_edit_queued(&session_id, index, text)?;
-            Ok(Response::Ok)
-        }
-        Request::CancelEditQueued { session_id } => {
-            state.service.cancel_edit_queued(&session_id)?;
-            Ok(Response::Ok)
-        }
-        Request::InterruptAndSend { session_id, text } => {
-            state.service.interrupt_and_send(&session_id, text)?;
+        Request::SteerMessage { session_id, text } => {
+            state.service.steer_message(&session_id, text)?;
             Ok(Response::Ok)
         }
         Request::Abort { session_id } => {
@@ -178,24 +140,24 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
         }
         Request::SetSessionMcp {
             session_id,
-            disabled_mcps,
+            mcp_overrides,
         } => {
             let updated = {
                 let store = lock_store(state)?;
                 let mut session = store
                     .try_load(&session_id)?
                     .ok_or_else(|| "会话不存在".to_string())?;
-                session.disabled_mcps = disabled_mcps.clone();
+                session.mcp_overrides = mcp_overrides.clone();
                 store.save_meta(&mut session)?;
                 session
             };
-            let _ = state.service.set_disabled_mcps(&session_id, disabled_mcps);
+            let _ = state.service.set_mcp_overrides(&session_id, mcp_overrides);
             let sid = session_id.clone();
-            let disabled = updated.disabled_mcps.clone();
+            let overrides = updated.mcp_overrides.clone();
             state.hub.mutate(|hub_state| {
                 if let Some(active) = hub_state.active_sessions.get(&sid) {
                     if let Ok(mut session) = active.lock() {
-                        session.disabled_mcps = disabled;
+                        session.mcp_overrides = overrides;
                     }
                 }
             });
@@ -442,14 +404,14 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
                 effective
             };
             let workspace = PathBuf::from(&session.workspace);
-            let disabled_mcps = session.disabled_mcps.clone();
+            let mcp_overrides = session.mcp_overrides.clone();
             let goal = session.goal.clone();
             state.service.compact_session(CompactionRequest {
                 session_id,
                 workspace,
                 messages: session.messages,
                 config,
-                disabled_mcps,
+                mcp_overrides,
                 goal,
                 instructions: instructions
                     .map(|text| text.trim().to_string())

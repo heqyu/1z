@@ -83,7 +83,7 @@ mod tests {
                 &workspace,
                 "hello daemon".into(),
                 vec![attachment],
-                Vec::new(),
+                Default::default(),
                 Vec::new(),
             )
             .unwrap();
@@ -250,7 +250,7 @@ mod tests {
                 &workspace,
                 "run the goal".into(),
                 Vec::new(),
-                Vec::new(),
+                Default::default(),
                 Vec::new(),
             )
             .unwrap();
@@ -397,7 +397,7 @@ mod tests {
             })
             .unwrap();
         client
-            .start_run("live", &workspace, "first".into(), vec![], vec![], vec![])
+            .start_run("live", &workspace, "first".into(), vec![], Default::default(), vec![])
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -493,7 +493,7 @@ mod tests {
         let submit = |index: usize| {
             let name = format!("client-{index}");
             barrier.wait();
-            clients[index].start_run("race", &workspace, name.clone(), vec![], vec![], vec![name])
+            clients[index].start_run("race", &workspace, name.clone(), vec![], Default::default(), vec![name])
         };
         let results = std::thread::scope(|scope| {
             let first = scope.spawn(|| submit(0));
@@ -522,13 +522,15 @@ mod tests {
         with_running_session(|client, other, workspace, rx| {
             let before = client.load_session("live").unwrap().unwrap();
             assert!(!before.messages.is_empty());
+            let mut new_mcps = std::collections::BTreeMap::new();
+            new_mcps.insert("new-mcp".into(), false);
             let error = other
                 .start_run_rewind(
                     "live",
                     workspace,
                     "duplicate".into(),
                     vec![],
-                    vec!["new-mcp".into()],
+                    new_mcps,
                     vec!["new-skill".into()],
                     Some(0),
                     crate::SessionModelConfig::default(),
@@ -537,7 +539,7 @@ mod tests {
             assert!(error.contains("正在运行"), "{error}");
             let after = other.load_session("live").unwrap().unwrap();
             assert_eq!(after.disabled_skills, before.disabled_skills);
-            assert_eq!(after.disabled_mcps, before.disabled_mcps);
+            assert_eq!(after.mcp_overrides, before.mcp_overrides);
             assert_eq!(after.messages, before.messages);
             let snapshot = current_snapshot(other);
             assert!(snapshot.runs.iter().any(|run| run.session_id == "live"));
@@ -608,7 +610,7 @@ mod tests {
                 &workspace,
                 "create made.txt".into(),
                 Vec::new(),
-                Vec::new(),
+                Default::default(),
                 Vec::new(),
                 None,
                 crate::SessionModelConfig::default(),
@@ -650,7 +652,7 @@ mod tests {
                 &workspace,
                 "inspect workspace".into(),
                 Vec::new(),
-                Vec::new(),
+                Default::default(),
                 Vec::new(),
                 None,
                 crate::SessionModelConfig::default(),
@@ -679,7 +681,7 @@ mod tests {
                 &workspace,
                 "what now".into(),
                 Vec::new(),
-                Vec::new(),
+                Default::default(),
                 Vec::new(),
             )
             .unwrap();
@@ -791,7 +793,7 @@ mod tests {
                 &workspace,
                 "plan this".into(),
                 Vec::new(),
-                Vec::new(),
+                Default::default(),
                 Vec::new(),
             )
             .unwrap();
@@ -831,6 +833,141 @@ mod tests {
             .expect("session persisted");
         assert_eq!(loaded.todos, pushed);
 
+        drop(client);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn steer_message_survives_reconnect_snapshot_and_persists() {
+        let root = std::env::temp_dir().join(format!(
+            "1z-daemon-steer-test-{}",
+            crate::util::new_id("t")
+        ));
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let paths = AppPaths::at(root.join("home"));
+
+        let provider = FauxProvider::new(
+            FauxScript::new()
+                .with_tokens_per_second(35.0)
+                .with_text("streaming slow response ".repeat(12))
+                .with_text("STEERED DAEMON REPLY"),
+        );
+        let binding = RunBinding {
+            model: provider.default_model().clone(),
+            provider,
+            thinking_level: ThinkingLevel::Off,
+        };
+        let resolver: Resolver = Arc::new(move |_| Ok(binding.clone()));
+        let (endpoint, guard) = spawn_with_resolver(paths, resolver).unwrap();
+
+        let client = DaemonClient::connect(endpoint.clone()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        client
+            .subscribe(move |push| {
+                let _ = tx.send(push);
+            })
+            .unwrap();
+
+        let session_id = "daemon-steer";
+        client
+            .start_run(
+                session_id,
+                &workspace,
+                "first prompt".into(),
+                Vec::new(),
+                Default::default(),
+                Vec::new(),
+            )
+            .unwrap();
+
+        // Wait for streaming to begin, then steer a follow-up message.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut steered = false;
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(PushEvent::Event(UiEventWire::Agent {
+                    session_id: sid,
+                    event: WireAgentEvent::MessageUpdate { .. },
+                })) if sid == session_id && !steered => {
+                    client
+                        .steer_message(session_id, "steer follow up".into())
+                        .unwrap();
+                    steered = true;
+                }
+                Ok(PushEvent::Event(UiEventWire::Steered { session_id: sid, .. }))
+                    if sid == session_id =>
+                {
+                    break;
+                }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(steered, "never observed streaming update before steering");
+
+        // A freshly connecting subscriber must see the pending steer in its DaemonSnapshot.
+        let late_client = DaemonClient::connect(endpoint).unwrap();
+        let (late_tx, late_rx) = mpsc::channel();
+        late_client
+            .subscribe(move |push| {
+                let _ = late_tx.send(push);
+            })
+            .unwrap();
+        let snapshot = match late_rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            PushEvent::Snapshot(snapshot) => snapshot,
+            other => panic!("expected initial snapshot, got {other:?}"),
+        };
+        let live_run = snapshot
+            .runs
+            .iter()
+            .find(|run| run.session_id == session_id)
+            .expect("active run present in reconnect snapshot");
+        let in_pending = live_run.pending_steers.iter().any(|msg| match msg {
+            AgentMessage::User(user) => crate::session::user_message_text(user) == "steer follow up",
+            _ => false,
+        });
+        let already_persisted = snapshot
+            .active_sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .is_some_and(|session| {
+                session.messages.iter().any(|msg| match msg {
+                    AgentMessage::User(user) => {
+                        crate::session::user_message_text(user) == "steer follow up"
+                    }
+                    _ => false,
+                })
+            });
+        assert!(
+            in_pending || already_persisted,
+            "reconnecting client must observe the steered message either pending or already persisted"
+        );
+
+        wait_run_finished(&rx, session_id);
+        let loaded = client
+            .load_session(session_id)
+            .unwrap()
+            .expect("session persisted");
+        let users: Vec<String> = loaded
+            .messages
+            .iter()
+            .filter_map(|msg| match msg {
+                AgentMessage::User(user) => Some(crate::session::user_message_text(user)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users, vec!["first prompt", "steer follow up"]);
+        assert!(loaded.messages.iter().any(|msg| match msg {
+            AgentMessage::Assistant(assistant) => assistant.content.iter().any(|block| match block {
+                Content::Text(text) => text.text.contains("STEERED DAEMON REPLY"),
+                _ => false,
+            }),
+            _ => false,
+        }));
+
+        drop(late_client);
         drop(client);
         drop(guard);
         let _ = std::fs::remove_dir_all(root);

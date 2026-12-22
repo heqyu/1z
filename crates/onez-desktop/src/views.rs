@@ -185,7 +185,7 @@ impl OnezApp {
             return;
         }
         let path = self.paths.home.join("config.json");
-        if let Err(err) = crate::inspector::open_file_with_editor(&self.config.diff_command, &path)
+        if let Err(err) = crate::inspector::open_path_with_editor(&self.config.editor_command, &path)
         {
             self.pending_toast = Some(format!("无法打开设置文件：{err}"));
         }

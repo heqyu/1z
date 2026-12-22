@@ -19,7 +19,7 @@ fn start_in_mode(
             images: Vec::new(),
             config: AppConfig::default(),
             model_config: SessionModelConfig::default(),
-            disabled_mcps: Vec::new(),
+            mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode,
             mode_state,

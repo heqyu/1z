@@ -4,6 +4,7 @@
 //! - `config.json` — app settings, provider definitions and credentials
 //! - `sessions.db` — SQLite database of conversations and messages
 //! - `subagent-runs.jsonl` — append-only log of read-only subagent turns, tool calls and outcomes
+//! - `subagents/` — user overrides of subagent prompts and `review-templates/*.md`
 //! - `memory/` — user-level memory (`MEMORY.md` index plus topic files)
 //! - `modes/` — user overrides of the per-mode system prompt templates
 //! - `checkpoints/` — shadow git repositories with workspace snapshots
@@ -14,6 +15,7 @@
 //!
 //! Per workspace (project level):
 //! - `<workspace>/.1z/memory/` — project memory (`MEMORY.md` index plus topic files)
+//! - `<workspace>/.1z/review.md` — per-project review rules injected into `review` subagents
 //! - `<workspace>/AGENTS.md` / `CLAUDE.md` (project instructions, read-only context)
 
 use std::path::{Path, PathBuf};
@@ -88,6 +90,18 @@ impl AppPaths {
         self.home.join("subagent-runs.jsonl")
     }
 
+    /// Directory holding user-defined (or overriding) review rule templates
+    /// (`~/.1z/subagents/review-templates/*.md`).
+    pub fn user_review_templates_dir(&self) -> PathBuf {
+        self.home.join("subagents").join("review-templates")
+    }
+
+    /// Cached OAuth 2.0 tokens and client registrations for HTTP/SSE MCP servers
+    /// (`~/.1z/mcp-auth.json`).
+    pub fn mcp_auth_file(&self) -> PathBuf {
+        self.home.join("mcp-auth.json")
+    }
+
     /// CodeBuddy's shared user-level config directory (`~/.codebuddy`).
     pub fn codebuddy_dir(&self) -> PathBuf {
         match self.agents_home.parent() {
@@ -150,6 +164,11 @@ impl AppPaths {
     /// Project-level memory directory: `<workspace>/.1z/memory/` (`MEMORY.md` + topic files).
     pub fn project_memory_dir(workspace: &Path) -> PathBuf {
         workspace.join(".1z").join("memory")
+    }
+
+    /// Per-project code review rules injected into `review` subagents (`<workspace>/.1z/review.md`).
+    pub fn project_review_rules_file(workspace: &Path) -> PathBuf {
+        workspace.join(".1z").join("review.md")
     }
 
     /// Skill roots in precedence order: project first (project overrides user by name).

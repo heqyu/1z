@@ -226,7 +226,7 @@ impl OnezApp {
         let running = self.runs.len();
         let description = if running > 0 {
             format!(
-                "当前有 {running} 个任务正在运行，重启会立即中断它们，尚未落盘的流式回复与队列不会保留；已保存的对话不受影响。"
+                "当前有 {running} 个任务正在运行，重启会立即中断它们，尚未落盘的流式回复与待注入消息不会保留；已保存的对话不受影响。"
             )
         } else {
             "重启会中断正在运行的任务；已保存的对话不受影响。重启后界面会自动连接新的 1z-daemon 进程。"

@@ -13,9 +13,10 @@ mod workspace;
 
 pub use state::{
     AppEvent, ChangesMode, ComposerDraft, ContextBreakdown, ContextCategory, ContextSlice,
-    ImageAttachment, Page, PendingRewind, PendingRollback, ProviderFormEdit, QueueEdit,
-    ResolvedPreset, RightTab, RunUi, SelectedImage, SessionStatus, SettingsSection, SidebarMode,
-    SkillForm, SlashEntry, ToolStatus, ToolUi, TraceFilter, MAX_PENDING_IMAGES,
+    ImageAttachment, McpProbeEntry, McpProbeState, Page, PendingRewind, PendingRollback,
+    ProviderFormEdit, ResolvedPreset, RightTab, RunUi, SelectedImage, SessionStatus,
+    SettingsSection, SidebarMode, SkillForm, SlashEntry, ToolStatus, ToolUi, TraceFilter,
+    MAX_PENDING_IMAGES,
 };
 
 use cpui::{Bitmap, IconName, Rect, Shortcut, Waker};
@@ -64,6 +65,18 @@ pub struct OnezApp {
     /// Whether the Changes tab also lists filtered process artifacts.
     pub show_process_artifacts: bool,
     pub prompt_sections_expanded: HashSet<String>,
+    /// Selected template id in the Config inspector's project review-rules picker.
+    pub selected_review_template: String,
+    /// Cached connectivity/tool probes for MCP servers, keyed by server id.
+    pub mcp_probes: HashMap<String, McpProbeEntry>,
+    /// Monotonic counter tagging each MCP probe request so stale results are ignored.
+    pub(crate) mcp_probe_gen: u64,
+    /// Cancellation handles for in-flight background MCP probes (cancelled on drop).
+    pub(crate) mcp_probe_handles: Vec<onez_core::mcp::McpProbeHandle>,
+    /// Cancellation handles for in-flight interactive MCP OAuth flows, keyed by server id.
+    pub(crate) mcp_auth_handles: HashMap<String, onez_core::mcp::McpAuthHandle>,
+    /// MCP server ids whose tool lists are expanded in the Config / Settings views.
+    pub mcp_expanded: HashSet<String>,
     /// Whether the Overview task-progress card shows every todo item when there are more than 6.
     pub todos_expanded: bool,
     /// Selected file in the Changes list; the diff itself opens in the separate Diff window.
@@ -114,6 +127,7 @@ pub struct OnezApp {
     pub workspace: PathBuf,
     pub context: WorkspaceContext,
     pub expanded_ws: HashSet<String>,
+    pub collapsed_time_buckets: HashSet<String>,
     pub show_all_ws: HashSet<String>,
     /// Turns whose execution process fold is expanded, keyed by `session_id:user_message_index`.
     pub expanded_turns: HashSet<String>,
@@ -177,9 +191,6 @@ pub struct OnezApp {
     pub memory_input_user: String,
     pub memory_input_project: String,
     pub pending_toast: Option<String>,
-    /// Steered user messages already rendered optimistically from [`onez_core::UiEvent::Steered`], waiting
-    /// for the agent's injected user `MessageEnd` to arrive so that duplicate is skipped.
-    pub pending_steered: Vec<(String, AgentMessage)>,
     /// Latest inner window size seen from the platform, saved when the window closes.
     pub window_size: Option<(u32, u32)>,
     /// Whether the first frame has already clamped the window to the screen's work area.
@@ -365,6 +376,10 @@ impl OnezApp {
     fn base(paths: AppPaths) -> OnezApp {
         let mut config = AppConfig::load_or_default(&paths);
         let store = SessionStore::from_paths(&paths);
+        let _ = store.prune_stale_untagged(
+            onez_core::util::now_ms(),
+            onez_core::session::STALE_UNTAGGED_SESSION_MAX_AGE_MS,
+        );
 
         // Restore the last session when its workspace still exists. Repair a transcript left
         // incomplete by a daemon killed mid-run so it renders and continues safely.
@@ -445,6 +460,12 @@ impl OnezApp {
             trace_turn_open: HashMap::new(),
             show_process_artifacts: false,
             prompt_sections_expanded: HashSet::new(),
+            selected_review_template: "general".to_string(),
+            mcp_probes: HashMap::new(),
+            mcp_probe_gen: 0,
+            mcp_probe_handles: Vec::new(),
+            mcp_auth_handles: HashMap::new(),
+            mcp_expanded: HashSet::new(),
             todos_expanded: false,
             changes_selected: None,
             rolled_back_paths: HashSet::new(),
@@ -473,6 +494,7 @@ impl OnezApp {
             workspace,
             context,
             expanded_ws,
+            collapsed_time_buckets: HashSet::new(),
             show_all_ws: HashSet::new(),
             expanded_turns: HashSet::new(),
             auto_collapsed_turns: HashSet::new(),
@@ -513,7 +535,6 @@ impl OnezApp {
             memory_input_user: String::new(),
             memory_input_project: String::new(),
             pending_toast: None,
-            pending_steered: Vec::new(),
             window_size: None,
             window_fit_pending: true,
         };
@@ -522,6 +543,17 @@ impl OnezApp {
             app.save_config();
         }
         app
+    }
+}
+
+impl Drop for OnezApp {
+    fn drop(&mut self) {
+        for handle in &self.mcp_probe_handles {
+            handle.cancel();
+        }
+        for handle in self.mcp_auth_handles.values() {
+            handle.cancel();
+        }
     }
 }
 

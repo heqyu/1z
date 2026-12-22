@@ -7,9 +7,9 @@ use onez_core::commands::BuiltinCommand;
 use onez_core::config::{PresetLevel, ProviderForm};
 use onez_core::daemon::DaemonSnapshot;
 use onez_core::skills::{Skill, SkillScope};
-use onez_core::types::{AssistantMessage, ImageContent};
+use onez_core::types::{AgentMessage, AssistantMessage, Content, ImageContent};
 use onez_core::ThinkingLevel;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// Top-level pages of the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,9 +94,11 @@ impl SettingsSection {
     /// Extra search terms besides the section title.
     pub fn keywords(self) -> &'static str {
         match self {
-            SettingsSection::General => "general 名称 显示名称 diff 通用",
+            SettingsSection::General => "general 名称 显示名称 diff 编辑器 editor 打开文件 工作区 目录 通用",
             SettingsSection::Appearance => "appearance 字体 主题 外观 颜色",
-            SettingsSection::Model => "model 模型 上下文窗口 思考强度",
+            SettingsSection::Model => {
+                "model 模型 上下文窗口 思考强度 review 审查 subagent 子智能体"
+            }
             SettingsSection::Modes => "mode modes 工作模式 职责 角色 role 人机协作 ptc 空白",
             SettingsSection::Providers => "providers provider 服务商 api key 接口",
             SettingsSection::Mcp => "mcp 连接器 服务",
@@ -262,13 +264,6 @@ pub struct ToolUi {
     pub output: String,
 }
 
-/// Inline editing state of one queued follow-up message.
-#[derive(Debug, Clone)]
-pub struct QueueEdit {
-    pub index: usize,
-    pub text: String,
-}
-
 /// An image attached to the composer, waiting to be sent with the next prompt.
 #[derive(Clone)]
 pub struct ImageAttachment {
@@ -305,16 +300,28 @@ pub struct SelectedImage {
     pub info: Option<onez_core::image::ImageInfo>,
 }
 
+/// Sliding window (ms) used to compute the live streaming output token rate.
+const LIVE_TPS_WINDOW_MS: i64 = 2_500;
+/// Minimum elapsed window (ms) before showing a live output rate, avoiding first-chunk spikes.
+const LIVE_TPS_MIN_SPAN_MS: i64 = 250;
+
 /// Live state of a running session.
 #[derive(Debug, Clone, Default)]
 pub struct RunUi {
     pub streaming: Option<AssistantMessage>,
     pub tools: HashMap<String, ToolUi>,
-    pub queue: Vec<String>,
-    pub queue_open: bool,
-    /// The queued message currently open in the inline editor.
-    pub queue_edit: Option<QueueEdit>,
+    /// Steered user messages accepted by the running session and waiting to be drained into the
+    /// transcript before the next model call.
+    pub pending_steers: Vec<AgentMessage>,
     pub retry_notice: Option<String>,
+    /// Recent `(timestamp_ms, output_tokens)` samples from the current streaming reply.
+    pub stream_samples: VecDeque<(i64, u64)>,
+    /// Live streaming output generation speed in tokens/second while an assistant reply streams.
+    pub live_output_tps: Option<f64>,
+    /// Start timestamp (ms) of the in-flight model call, used to attribute live elapsed time.
+    pub model_started_ms: Option<i64>,
+    /// Start timestamp (ms) of the current overlapping tool execution batch.
+    pub tool_started_ms: Option<i64>,
 }
 
 impl RunUi {
@@ -328,6 +335,121 @@ impl RunUi {
                     .values()
                     .any(|tool| tool.status == ToolStatus::Running))
     }
+
+    /// Marks the start of a model request/stream so live elapsed time and TPS can be tracked.
+    pub fn begin_model_stream(&mut self, now_ms: i64) {
+        self.model_started_ms.get_or_insert(now_ms);
+        self.stream_samples.clear();
+        self.stream_samples.push_back((now_ms, 0));
+        self.live_output_tps = None;
+    }
+
+    /// Records a streaming assistant update and recomputes the sliding-window live output rate.
+    pub fn record_stream_update(&mut self, message: &AssistantMessage, now_ms: i64) {
+        self.model_started_ms.get_or_insert(now_ms);
+        let tokens = assistant_output_tokens(message);
+        if self.stream_samples.is_empty() {
+            self.stream_samples.push_back((now_ms, tokens));
+            return;
+        }
+        if let Some(last) = self.stream_samples.back_mut() {
+            if last.0 == now_ms {
+                last.1 = last.1.max(tokens);
+            } else {
+                let monotonic = tokens.max(last.1);
+                self.stream_samples.push_back((now_ms, monotonic));
+            }
+        }
+        while self.stream_samples.len() > 2 {
+            let Some(&(oldest_ms, _)) = self.stream_samples.front() else {
+                break;
+            };
+            if now_ms.saturating_sub(oldest_ms) <= LIVE_TPS_WINDOW_MS {
+                break;
+            }
+            // Keep the sample just outside the window if removing it would collapse the span
+            // below the minimum measurement duration.
+            if let Some(&(next_ms, _)) = self.stream_samples.get(1) {
+                if now_ms.saturating_sub(next_ms) < LIVE_TPS_MIN_SPAN_MS {
+                    break;
+                }
+            }
+            self.stream_samples.pop_front();
+        }
+        if let (Some(&(start_ms, start_tokens)), Some(&(end_ms, end_tokens))) =
+            (self.stream_samples.front(), self.stream_samples.back())
+        {
+            let span_ms = end_ms.saturating_sub(start_ms);
+            let delta_tokens = end_tokens.saturating_sub(start_tokens);
+            if span_ms >= LIVE_TPS_MIN_SPAN_MS && delta_tokens > 0 {
+                self.live_output_tps = Some(delta_tokens as f64 / (span_ms as f64 / 1000.0));
+            }
+        }
+    }
+
+    /// Clears streaming rate and in-flight model timing once the assistant message finishes.
+    pub fn finish_model_stream(&mut self) {
+        self.model_started_ms = None;
+        self.stream_samples.clear();
+        self.live_output_tps = None;
+    }
+
+    /// Marks the start of a tool execution batch when no tool was already running.
+    pub fn begin_tool_phase(&mut self, now_ms: i64) {
+        self.tool_started_ms.get_or_insert(now_ms);
+    }
+
+    /// Clears the in-flight tool timer once every tool in the batch has finished.
+    pub fn refresh_tool_phase(&mut self) {
+        if !self
+            .tools
+            .values()
+            .any(|tool| tool.status == ToolStatus::Running)
+        {
+            self.tool_started_ms = None;
+        }
+    }
+
+    /// Unsettled milliseconds of an in-flight model request, for live overview breakdown.
+    pub fn live_model_elapsed_ms(&self, now_ms: i64) -> u64 {
+        self.model_started_ms
+            .map(|start| now_ms.saturating_sub(start).max(0) as u64)
+            .unwrap_or(0)
+    }
+
+    /// Unsettled milliseconds of an in-flight tool batch, for live overview breakdown.
+    pub fn live_tool_elapsed_ms(&self, now_ms: i64) -> u64 {
+        self.tool_started_ms
+            .map(|start| now_ms.saturating_sub(start).max(0) as u64)
+            .unwrap_or(0)
+    }
+}
+
+/// Output tokens produced so far in a streaming assistant reply: uses provider-reported usage
+/// when present, otherwise estimates from streamed text, thinking and tool-call argument content.
+fn assistant_output_tokens(message: &AssistantMessage) -> u64 {
+    if message.usage.output > 0 {
+        return message.usage.output as u64;
+    }
+    let mut total = 0_u64;
+    for block in &message.content {
+        match block {
+            Content::Text(text) => {
+                total = total.saturating_add(onez_core::util::estimate_tokens(&text.text));
+            }
+            Content::Thinking(thinking) => {
+                total = total.saturating_add(onez_core::util::estimate_tokens(&thinking.thinking));
+            }
+            Content::ToolCall(call) => {
+                total = total.saturating_add(onez_core::util::estimate_tokens(&call.name));
+                if let Ok(args) = serde_json::to_string(&call.arguments) {
+                    total = total.saturating_add(onez_core::util::estimate_tokens(&args));
+                }
+            }
+            Content::Image(_) => {}
+        }
+    }
+    total
 }
 
 /// One item in the composer's `/` completion popup: a built-in command or a skill.
@@ -363,6 +485,54 @@ pub enum AppEvent {
     Ui(UiEvent),
     /// A background daemon restart finished; the new client or error sits in the restart slot.
     DaemonRestartDone,
+    /// One background MCP connectivity/tool probe completed.
+    McpProbed {
+        generation: u64,
+        result: onez_core::mcp::McpProbeResult,
+    },
+    /// Interactive MCP OAuth browser URL is ready.
+    McpAuthUrl {
+        generation: u64,
+        server_id: String,
+        url: String,
+    },
+    /// Interactive MCP OAuth authorization finished or failed.
+    McpAuthFinished {
+        generation: u64,
+        server_id: String,
+        result: Result<(), String>,
+    },
+}
+
+/// Live probe status of one MCP server (`initialize` + `tools/list`).
+#[derive(Debug, Clone)]
+pub enum McpProbeState {
+    /// Connecting and listing tools in the background.
+    Probing,
+    /// Connected and received its advertised tools.
+    Ready {
+        tools: Vec<onez_core::mcp::McpToolSummary>,
+        latency_ms: u64,
+    },
+    /// Server responded with HTTP 401 and requires interactive OAuth 2.0 login.
+    AuthRequired {
+        error: String,
+        resource_metadata: Option<String>,
+        latency_ms: u64,
+    },
+    /// Waiting for the user to finish OAuth 2.0 login in their browser.
+    Authorizing { authorize_url: Option<String> },
+    /// Failed to start, connect, initialize or list tools.
+    Failed { error: String, latency_ms: u64 },
+}
+
+/// Cached MCP probe entry tied to a server's connection config and workspace.
+#[derive(Debug, Clone)]
+pub struct McpProbeEntry {
+    pub generation: u64,
+    pub config: onez_core::mcp::McpServerConfig,
+    pub workspace: std::path::PathBuf,
+    pub state: McpProbeState,
 }
 
 /// Form state of the skill editor dialog.
@@ -404,4 +574,38 @@ pub enum PendingRewind {
 pub struct PendingRollback {
     pub session_id: String,
     pub files: Result<Vec<CheckpointFile>, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use onez_core::types::Api;
+
+    fn streaming_reply(text: &str, reported_output: i64) -> AssistantMessage {
+        let mut msg = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 1_000);
+        msg.usage.output = reported_output;
+        msg.content = vec![Content::text(text)];
+        msg
+    }
+
+    #[test]
+    fn live_output_tps_tracks_sliding_window_and_clears_on_finish() {
+        let mut run = RunUi::default();
+        run.begin_model_stream(1_000);
+        assert!(run.live_output_tps.is_none());
+
+        // Under the minimum span (250 ms) no noisy spike is reported yet.
+        run.record_stream_update(&streaming_reply("hello", 20), 1_100);
+        assert!(run.live_output_tps.is_none());
+
+        // 100 tokens over 1.0 second => ~100 tok/s.
+        run.record_stream_update(&streaming_reply("hello world", 100), 2_000);
+        let tps = run.live_output_tps.expect("live tps after 1s");
+        assert!((tps - 100.0).abs() < 0.5, "unexpected tps: {tps}");
+
+        // Finishing clears the live rate and in-flight timer.
+        run.finish_model_stream();
+        assert!(run.live_output_tps.is_none());
+        assert_eq!(run.live_model_elapsed_ms(3_000), 0);
+    }
 }

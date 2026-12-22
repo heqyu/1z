@@ -24,7 +24,7 @@ use crate::session::{Session, SessionSummary, SessionTrace};
 use crate::todo::TodoItem;
 
 /// Bumped whenever the wire shape changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Loopback address/port and auth token used to reach a running daemon.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -86,7 +86,8 @@ pub enum Request {
         text: String,
         #[serde(default)]
         images: Vec<ImageContent>,
-        disabled_mcps: Vec<String>,
+        #[serde(default)]
+        mcp_overrides: BTreeMap<String, bool>,
         #[serde(default)]
         disabled_skills: Vec<String>,
         /// When set, truncates the stored transcript to this many messages before running.
@@ -100,36 +101,7 @@ pub enum Request {
         #[serde(default)]
         mode: Option<WorkMode>,
     },
-    QueueMessage {
-        session_id: String,
-        text: String,
-    },
-    CancelQueued {
-        session_id: String,
-        index: usize,
-    },
-    SteerQueued {
-        session_id: String,
-        index: usize,
-    },
-    InterruptQueued {
-        session_id: String,
-        index: usize,
-    },
-    BeginEditQueued {
-        session_id: String,
-        index: usize,
-        expected: String,
-    },
-    CommitEditQueued {
-        session_id: String,
-        index: usize,
-        text: String,
-    },
-    CancelEditQueued {
-        session_id: String,
-    },
-    InterruptAndSend {
+    SteerMessage {
         session_id: String,
         text: String,
     },
@@ -141,7 +113,7 @@ pub enum Request {
     },
     SetSessionMcp {
         session_id: String,
-        disabled_mcps: Vec<String>,
+        mcp_overrides: BTreeMap<String, bool>,
     },
     SetSessionSkills {
         session_id: String,
@@ -245,9 +217,7 @@ pub struct RunSnapshot {
     #[serde(default)]
     pub tools: BTreeMap<String, ToolSnapshot>,
     #[serde(default)]
-    pub queue: Vec<String>,
-    #[serde(default)]
-    pub editing: Option<usize>,
+    pub pending_steers: Vec<AgentMessage>,
     #[serde(default)]
     pub retry_notice: Option<String>,
 }
@@ -477,11 +447,6 @@ pub enum UiEventWire {
         session_id: String,
         error: String,
     },
-    QueueChanged {
-        session_id: String,
-        queue: Vec<String>,
-        editing: Option<usize>,
-    },
     Steered {
         session_id: String,
         message: AgentMessage,
@@ -569,15 +534,6 @@ impl UiEventWire {
             UiEvent::RunFailed { session_id, error } => Some(UiEventWire::RunFailed {
                 session_id: session_id.clone(),
                 error: error.clone(),
-            }),
-            UiEvent::QueueChanged {
-                session_id,
-                queue,
-                editing,
-            } => Some(UiEventWire::QueueChanged {
-                session_id: session_id.clone(),
-                queue: queue.clone(),
-                editing: *editing,
             }),
             UiEvent::Steered {
                 session_id,
@@ -672,15 +628,6 @@ impl UiEventWire {
                 UiEvent::TodosUpdated { session_id, todos }
             }
             UiEventWire::RunFailed { session_id, error } => UiEvent::RunFailed { session_id, error },
-            UiEventWire::QueueChanged {
-                session_id,
-                queue,
-                editing,
-            } => UiEvent::QueueChanged {
-                session_id,
-                queue,
-                editing,
-            },
             UiEventWire::Steered {
                 session_id,
                 message,
@@ -855,6 +802,77 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn set_session_mcp_round_trips_overrides() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("disabled-global".into(), true);
+        overrides.insert("enabled-global".into(), false);
+        let request = Request::SetSessionMcp {
+            session_id: "s-mcp".into(),
+            mcp_overrides: overrides.clone(),
+        };
+        let json = serde_json::to_string(&request).unwrap();
+        let decoded: Request = serde_json::from_str(&json).unwrap();
+        match decoded {
+            Request::SetSessionMcp {
+                session_id,
+                mcp_overrides,
+            } => {
+                assert_eq!(session_id, "s-mcp");
+                assert_eq!(mcp_overrides, overrides);
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn steer_request_event_and_snapshot_round_trip() {
+        let request = Request::SteerMessage {
+            session_id: "s-steer".into(),
+            text: "follow up".into(),
+        };
+        let decoded: Request =
+            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+        match decoded {
+            Request::SteerMessage { session_id, text } => {
+                assert_eq!(session_id, "s-steer");
+                assert_eq!(text, "follow up");
+            }
+            other => panic!("unexpected request: {other:?}"),
+        }
+
+        let message = AgentMessage::User(UserMessage::new(
+            UserContent::Text("follow up".into()),
+            42,
+        ));
+        let wire = UiEventWire::from_ui(&UiEvent::Steered {
+            session_id: "s-steer".into(),
+            message: message.clone(),
+        })
+        .expect("steered event serializes");
+        let decoded_event: UiEventWire =
+            serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
+        match decoded_event.into_ui() {
+            UiEvent::Steered {
+                session_id,
+                message: decoded_msg,
+            } => {
+                assert_eq!(session_id, "s-steer");
+                assert_eq!(decoded_msg, message);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        let snapshot = RunSnapshot {
+            session_id: "s-steer".into(),
+            pending_steers: vec![message.clone()],
+            ..RunSnapshot::default()
+        };
+        let decoded_snap: RunSnapshot =
+            serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+        assert_eq!(decoded_snap.pending_steers, vec![message]);
     }
 
     #[test]

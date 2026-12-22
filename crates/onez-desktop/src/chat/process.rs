@@ -5,7 +5,7 @@ use crate::app::{
     RunUi, ToolStatus,
 };
 use crate::theme;
-use cpui::{IconName, Style, Ui};
+use cpui::{IconName, Scrollbar, Style, Ui};
 use onez_core::types::{Content, ImageContent, ToolCall};
 use onez_core::util;
 
@@ -214,28 +214,37 @@ pub(super) fn process_row(
 fn code_panel(ui: &mut Ui, text: &str, max_lines: usize, danger: bool) {
     let t = ui.theme();
     let lines: Vec<&str> = text.lines().collect();
-    ui.column()
-        .w_fill()
-        .gap(2)
-        .px(8)
-        .py(6)
-        .bg(theme::code_bg(&t))
-        .rounded(7)
-        .children(|ui| {
-            for line in lines.iter().take(max_lines) {
-                if line.trim().is_empty() {
-                    ui.text(" ").mono().text_size(12.0);
-                } else {
-                    let row = ui.text(*line).mono().text_size(12.0).selectable();
-                    if danger {
-                        row.text_color(t.danger);
+    ui.container(
+        Style::column()
+            .w_fill()
+            .bg(theme::code_bg(&t))
+            .rounded(7),
+    )
+    .children(|ui| {
+        ui.scroll()
+            .flex_row()
+            .w_fill()
+            .px(8)
+            .py(6)
+            .scrollbar(Scrollbar::Auto)
+            .children(|ui| {
+                ui.column().gap(2).children(|ui| {
+                    for line in lines.iter().take(max_lines) {
+                        if line.trim().is_empty() {
+                            ui.text(" ").mono().text_size(12.0);
+                        } else {
+                            let row = ui.text(*line).mono().text_size(12.0).selectable();
+                            if danger {
+                                row.text_color(t.danger);
+                            }
+                        }
                     }
-                }
-            }
-            if lines.len() > max_lines {
-                ui.text(format_args!("… 以及另外 {} 行", lines.len() - max_lines))
-                    .text_size(11.5)
-                    .muted();
-            }
-        });
+                    if lines.len() > max_lines {
+                        ui.text(format_args!("… 以及另外 {} 行", lines.len() - max_lines))
+                            .text_size(11.5)
+                            .muted();
+                    }
+                });
+            });
+    });
 }

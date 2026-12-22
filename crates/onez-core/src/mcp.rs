@@ -10,19 +10,27 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use rpi_agent::types::TextContentOrImage;
 use rpi_agent::{AgentError, AgentTool, AgentToolResult, ToolResultPartial};
 use rpi_ai::types::{Schema, Tool};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use tokio::task::{AbortHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::paths::AppPaths;
 use crate::util;
+
+pub mod oauth;
+
+pub use oauth::{
+    clear_saved_token, has_saved_token, spawn_authorize_server, McpAuthEvent, McpAuthHandle,
+};
 
 /// Prefix of every tool name exposed from an MCP server: `mcp__<server>__<tool>`.
 pub const MCP_TOOL_PREFIX: &str = "mcp__";
@@ -39,6 +47,45 @@ pub struct McpToolInfo {
     pub name: String,
     pub description: String,
     pub input_schema: Value,
+}
+
+/// Compact summary of one tool advertised by an MCP server, suitable for UI display.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpToolSummary {
+    /// Original remote tool name advertised by `tools/list`.
+    pub name: String,
+    /// Model-facing tool name (`mcp__<server>__<tool>`).
+    pub full_name: String,
+    /// Tool description advertised by the server (empty when omitted).
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Result of probing one MCP server (`initialize` + `tools/list`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpProbeResult {
+    pub server_id: String,
+    pub tools: Vec<McpToolSummary>,
+    pub error: Option<String>,
+    pub latency_ms: u64,
+    /// Set when the server responded with HTTP 401 and requires interactive OAuth 2.0 login.
+    #[serde(default)]
+    pub auth_required: bool,
+    /// Optional RFC 9728 `resource_metadata` URL advertised in `WWW-Authenticate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_metadata: Option<String>,
+}
+
+/// Handle returned by [`spawn_probe_servers`] to cancel in-flight probes cleanly.
+#[derive(Clone, Default)]
+pub struct McpProbeHandle {
+    token: CancellationToken,
+}
+
+impl McpProbeHandle {
+    pub fn cancel(&self) {
+        self.token.cancel();
+    }
 }
 
 /// Transport used to talk to an MCP server.
@@ -86,12 +133,31 @@ pub struct McpServerConfig {
 }
 
 impl McpServerConfig {
-    /// Whether 1z can connect to this server (enabled and using a supported transport).
-    pub fn is_usable(&self) -> bool {
-        self.enabled
-            && self.unsupported_reason.is_none()
+    /// Whether 1z can connect to this server (supported transport, not replaced by a built-in
+    /// tool, and configured with a command or URL), regardless of CodeBuddy's global `disabled`.
+    pub fn is_supported(&self) -> bool {
+        self.unsupported_reason.is_none()
             && self.builtin_replacement.is_none()
             && (!self.command.trim().is_empty() || !self.url.trim().is_empty())
+    }
+
+    /// Whether 1z enables this server by default (enabled in global config and supported).
+    pub fn is_usable(&self) -> bool {
+        self.enabled && self.is_supported()
+    }
+
+    /// Whether two configs describe the same connection endpoint/command (ignoring the global
+    /// `enabled` default so toggling CodeBuddy's flag does not invalidate a live probe).
+    pub fn same_connection(&self, other: &McpServerConfig) -> bool {
+        self.command == other.command
+            && self.args == other.args
+            && self.env == other.env
+            && self.url == other.url
+            && self.headers == other.headers
+            && self.transport == other.transport
+            && self.timeout_ms == other.timeout_ms
+            && self.unsupported_reason == other.unsupported_reason
+            && self.builtin_replacement == other.builtin_replacement
     }
 
     /// Whether this is an HTTP/SSE server (as opposed to stdio).
@@ -109,11 +175,27 @@ pub struct McpConfigSnapshot {
 }
 
 impl McpConfigSnapshot {
-    /// Active server ids for a session (enabled and not disabled for it).
-    pub fn active_servers(&self, disabled: &[String]) -> Vec<String> {
+    /// Whether `id` is enabled for a session. Session-level overrides always win over CodeBuddy's
+    /// global `disabled` flag: if the session sets a supported server to `true`, it is active.
+    pub fn server_enabled(&self, id: &str, overrides: &BTreeMap<String, bool>) -> bool {
+        let Some(server) = self.servers.get(id) else {
+            return false;
+        };
+        if !server.is_supported() {
+            return false;
+        }
+        overrides.get(id).copied().unwrap_or(server.enabled)
+    }
+
+    /// Active server ids for a session (supported, with session overrides taking precedence over
+    /// the global `disabled` flag).
+    pub fn active_servers(&self, overrides: &BTreeMap<String, bool>) -> Vec<String> {
         self.servers
             .iter()
-            .filter(|(id, server)| server.is_usable() && !disabled.iter().any(|off| off == *id))
+            .filter(|(id, server)| {
+                server.is_supported()
+                    && overrides.get(*id).copied().unwrap_or(server.enabled)
+            })
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -390,6 +472,17 @@ impl Drop for PendingGuard {
     }
 }
 
+/// Aborts spawned background reader tasks when a backend drops.
+struct AbortOnDrop(Vec<AbortHandle>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            handle.abort();
+        }
+    }
+}
+
 struct StdioBackend {
     stdin: Arc<AsyncMutex<tokio::process::ChildStdin>>,
     pending: PendingMap,
@@ -397,12 +490,14 @@ struct StdioBackend {
     stdeonez_tail: Arc<Mutex<String>>,
     /// Kept alive until the client drops; `kill_on_drop` terminates the server process then.
     _child: Mutex<tokio::process::Child>,
+    _tasks: AbortOnDrop,
 }
 
 struct HttpBackend {
     client: reqwest::Client,
     url: String,
     headers: BTreeMap<String, String>,
+    auth_file: Option<PathBuf>,
     session_id: AsyncMutex<Option<String>>,
     protocol_version: AsyncMutex<Option<String>>,
     next_id: AtomicU64,
@@ -410,10 +505,56 @@ struct HttpBackend {
 
 struct SseBackend {
     client: reqwest::Client,
+    server_url: String,
     endpoint: AsyncMutex<String>,
     headers: BTreeMap<String, String>,
+    auth_file: Option<PathBuf>,
     pending: PendingMap,
     next_id: AtomicU64,
+    _tasks: AbortOnDrop,
+}
+
+#[derive(Debug, Clone)]
+struct McpError {
+    message: String,
+    auth_required: bool,
+    resource_metadata: Option<String>,
+}
+
+impl McpError {
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            auth_required: false,
+            resource_metadata: None,
+        }
+    }
+
+    fn auth_required(message: impl Into<String>, resource_metadata: Option<String>) -> Self {
+        Self {
+            message: message.into(),
+            auth_required: true,
+            resource_metadata,
+        }
+    }
+
+    fn with_prefix(mut self, prefix: &str) -> Self {
+        self.message = format!("{prefix}{}", self.message);
+        self
+    }
+
+    fn with_suffix(mut self, suffix: &str) -> Self {
+        if !suffix.is_empty() {
+            self.message.push_str(suffix);
+        }
+        self
+    }
+}
+
+impl From<String> for McpError {
+    fn from(message: String) -> Self {
+        Self::other(message)
+    }
 }
 
 enum McpBackend {
@@ -436,6 +577,28 @@ impl McpClient {
         config: &McpServerConfig,
         cwd: Option<&Path>,
     ) -> Result<Arc<McpClient>, String> {
+        Self::connect_with_auth(id, config, cwd, None).await
+    }
+
+    /// Connects to the configured MCP server, loading/refreshing OAuth bearer tokens from
+    /// `auth_file` when provided.
+    pub async fn connect_with_auth(
+        id: &str,
+        config: &McpServerConfig,
+        cwd: Option<&Path>,
+        auth_file: Option<&Path>,
+    ) -> Result<Arc<McpClient>, String> {
+        Self::connect_inner(id, config, cwd, auth_file)
+            .await
+            .map_err(|err| err.message)
+    }
+
+    async fn connect_inner(
+        id: &str,
+        config: &McpServerConfig,
+        cwd: Option<&Path>,
+        auth_file: Option<&Path>,
+    ) -> Result<Arc<McpClient>, McpError> {
         let timeout = config
             .timeout_ms
             .map(Duration::from_millis)
@@ -445,32 +608,46 @@ impl McpClient {
             return finish_connect(id, timeout, backend).await;
         }
         if config.url.trim().is_empty() {
-            return Err(format!("MCP 服务 \"{id}\" 未配置启动命令或 URL"));
+            return Err(McpError::other(format!(
+                "MCP 服务 \"{id}\" 未配置启动命令或 URL"
+            )));
         }
         match config.transport {
             McpTransport::Sse => {
-                let backend = McpBackend::Sse(connect_sse(id, config, timeout).await?);
+                let backend = McpBackend::Sse(connect_sse(id, config, timeout, auth_file).await?);
                 finish_connect(id, timeout, backend).await
             }
             McpTransport::StreamableHttp => {
-                let backend = McpBackend::StreamableHttp(http_backend(id, config)?);
+                let backend = McpBackend::StreamableHttp(http_backend(id, config, auth_file)?);
                 finish_connect(id, timeout, backend).await
             }
             McpTransport::HttpAuto => {
-                let backend = McpBackend::StreamableHttp(http_backend(id, config)?);
+                let backend = McpBackend::StreamableHttp(http_backend(id, config, auth_file)?);
                 match finish_connect(id, timeout, backend).await {
                     Ok(client) => Ok(client),
+                    Err(http_err) if http_err.auth_required => Err(http_err),
                     Err(http_err) => {
                         let backend = McpBackend::Sse(
-                            connect_sse(id, config, timeout).await.map_err(|sse_err| {
-                                format!("{http_err}；SSE 回退失败：{sse_err}")
-                            })?,
+                            connect_sse(id, config, timeout, auth_file)
+                                .await
+                                .map_err(|sse_err| {
+                                    if sse_err.auth_required {
+                                        sse_err
+                                    } else {
+                                        McpError::other(format!(
+                                            "{}；SSE 回退失败：{}",
+                                            http_err.message, sse_err.message
+                                        ))
+                                    }
+                                })?,
                         );
                         finish_connect(id, timeout, backend).await
                     }
                 }
             }
-            McpTransport::Stdio => Err(format!("MCP 服务 \"{id}\" 未配置启动命令")),
+            McpTransport::Stdio => Err(McpError::other(format!(
+                "MCP 服务 \"{id}\" 未配置启动命令"
+            ))),
         }
     }
 
@@ -497,7 +674,7 @@ impl McpClient {
         }
     }
 
-    async fn notify(&self, method: &str, params: Option<Value>) -> Result<(), String> {
+    async fn notify(&self, method: &str, params: Option<Value>) -> Result<(), McpError> {
         let mut message = json!({ "jsonrpc": "2.0", "method": method });
         if let Some(params) = params {
             message["params"] = params;
@@ -505,20 +682,24 @@ impl McpClient {
         let timeout = self.timeout;
         let future = async {
             match &self.backend {
-                McpBackend::Stdio(stdio) => stdio_send_line(stdio, &message).await,
+                McpBackend::Stdio(stdio) => {
+                    stdio_send_line(stdio, &message).await.map_err(McpError::other)
+                }
                 McpBackend::StreamableHttp(http) => http_post_notification(http, &message).await,
                 McpBackend::Sse(sse) => sse_post_notification(sse, &message).await,
             }
         };
         match tokio::time::timeout(timeout, future).await {
             Ok(result) => result,
-            Err(_) => Err(format!("发送 MCP 通知 {method} 超时")),
+            Err(_) => Err(McpError::other(format!("发送 MCP 通知 {method} 超时"))),
         }
     }
 
     /// Sends a JSON-RPC request and waits for its response.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
-        self.request_with_timeout(method, params, self.timeout).await
+        self.request_with_timeout(method, params, self.timeout)
+            .await
+            .map_err(|err| err.message)
     }
 
     async fn request_with_timeout(
@@ -526,22 +707,28 @@ impl McpClient {
         method: &str,
         params: Value,
         timeout: Duration,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, McpError> {
         let future = async {
             match &self.backend {
-                McpBackend::Stdio(stdio) => stdio_request(stdio, method, params).await,
+                McpBackend::Stdio(stdio) => stdio_request(stdio, method, params)
+                    .await
+                    .map_err(McpError::other),
                 McpBackend::StreamableHttp(http) => http_request(http, method, params).await,
                 McpBackend::Sse(sse) => sse_request(sse, method, params).await,
             }
         };
         match tokio::time::timeout(timeout, future).await {
             Ok(result) => result,
-            Err(_) => Err(format!("等待 MCP 方法 {method} 超时")),
+            Err(_) => Err(McpError::other(format!("等待 MCP 方法 {method} 超时"))),
         }
     }
 
     /// Lists every tool advertised by the server (following pagination cursors).
     pub async fn list_tools(&self) -> Result<Vec<McpToolInfo>, String> {
+        self.list_tools_inner().await.map_err(|err| err.message)
+    }
+
+    async fn list_tools_inner(&self) -> Result<Vec<McpToolInfo>, McpError> {
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
@@ -549,7 +736,9 @@ impl McpClient {
                 Some(cursor) => json!({ "cursor": cursor }),
                 None => json!({}),
             };
-            let result = self.request("tools/list", params).await?;
+            let result = self
+                .request_with_timeout("tools/list", params, self.timeout)
+                .await?;
             if let Some(items) = result.get("tools").and_then(Value::as_array) {
                 for item in items {
                     let Some(name) = item.get("name").and_then(Value::as_str) else {
@@ -647,7 +836,7 @@ async fn finish_connect(
     id: &str,
     timeout: Duration,
     backend: McpBackend,
-) -> Result<Arc<McpClient>, String> {
+) -> Result<Arc<McpClient>, McpError> {
     let client = Arc::new(McpClient {
         server_id: id.to_string(),
         timeout,
@@ -661,7 +850,11 @@ async fn finish_connect(
     let result = client
         .request_with_timeout("initialize", init, timeout)
         .await
-        .map_err(|err| format!("MCP 服务 \"{id}\" 初始化失败：{err}{}", client.diagnostics()))?;
+        .map_err(|err| {
+            let diagnostics = client.diagnostics();
+            err.with_prefix(&format!("MCP 服务 \"{id}\" 初始化失败："))
+                .with_suffix(&diagnostics)
+        })?;
     if let McpBackend::StreamableHttp(http) = &client.backend {
         let version = result
             .get("protocolVersion")
@@ -673,7 +866,7 @@ async fn finish_connect(
     client
         .notify("notifications/initialized", None)
         .await
-        .map_err(|err| format!("MCP 服务 \"{id}\" 初始化失败：{err}"))?;
+        .map_err(|err| err.with_prefix(&format!("MCP 服务 \"{id}\" 初始化失败：")))?;
     Ok(client)
 }
 
@@ -745,44 +938,51 @@ async fn connect_stdio(
     let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
     let stdeonez_tail = Arc::new(Mutex::new(String::new()));
 
+    let mut tasks = Vec::new();
     // Reader task: route responses to pending requests and answer server pings.
     {
         let pending = pending.clone();
         let stdin = stdin.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
+        tasks.push(
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
+                        continue;
+                    };
+                    handle_incoming(message, &pending, &stdin).await;
                 }
-                let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
-                    continue;
-                };
-                handle_incoming(message, &pending, &stdin).await;
-            }
-            fail_pending(&pending, "MCP 服务已断开");
-        });
+                fail_pending(&pending, "MCP 服务已断开");
+            })
+            .abort_handle(),
+        );
     }
 
     // Keep the tail of stderr for connection diagnostics.
     if let Some(stderr) = stderr {
         let tail = stdeonez_tail.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Ok(mut buffer) = tail.lock() {
-                    if !buffer.is_empty() {
-                        buffer.push('\n');
-                    }
-                    buffer.push_str(line.trim_end());
-                    if buffer.len() > 2000 {
-                        let cut = buffer.len() - 2000;
-                        buffer.drain(..cut);
+        tasks.push(
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Ok(mut buffer) = tail.lock() {
+                        if !buffer.is_empty() {
+                            buffer.push('\n');
+                        }
+                        buffer.push_str(line.trim_end());
+                        if buffer.len() > 2000 {
+                            let cut = buffer.len() - 2000;
+                            buffer.drain(..cut);
+                        }
                     }
                 }
-            }
-        });
+            })
+            .abort_handle(),
+        );
     }
 
     Ok(StdioBackend {
@@ -791,6 +991,7 @@ async fn connect_stdio(
         next_id: AtomicU64::new(1),
         stdeonez_tail,
         _child: Mutex::new(child),
+        _tasks: AbortOnDrop(tasks),
     })
 }
 
@@ -913,25 +1114,39 @@ fn apply_headers(
     builder
 }
 
-fn http_backend(id: &str, config: &McpServerConfig) -> Result<HttpBackend, String> {
+fn http_backend(
+    id: &str,
+    config: &McpServerConfig,
+    auth_file: Option<&Path>,
+) -> Result<HttpBackend, McpError> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .build()
-        .map_err(|err| format!("MCP 服务 \"{id}\" 创建 HTTP 客户端失败：{err}"))?;
+        .map_err(|err| McpError::other(format!("MCP 服务 \"{id}\" 创建 HTTP 客户端失败：{err}")))?;
     Ok(HttpBackend {
         client,
         url: config.url.trim().to_string(),
         headers: config.headers.clone(),
+        auth_file: auth_file.map(Path::to_path_buf),
         session_id: AsyncMutex::new(None),
         protocol_version: AsyncMutex::new(None),
         next_id: AtomicU64::new(1),
     })
 }
 
-async fn http_error(response: reqwest::Response, status: reqwest::StatusCode) -> String {
+async fn http_error(
+    response: reqwest::Response,
+    status: reqwest::StatusCode,
+    headers: &BTreeMap<String, String>,
+) -> McpError {
+    let www_auth = response
+        .headers()
+        .get("www-authenticate")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let body = response.text().await.unwrap_or_default();
     let body = body.trim();
-    if body.is_empty() {
+    let message = if body.is_empty() {
         format!("HTTP {}", status.as_u16())
     } else {
         format!(
@@ -939,10 +1154,30 @@ async fn http_error(response: reqwest::Response, status: reqwest::StatusCode) ->
             status.as_u16(),
             util::truncate_chars(body, 300)
         )
+    };
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        let challenge = www_auth
+            .as_deref()
+            .map(oauth::parse_www_authenticate)
+            .unwrap_or_default();
+        let www_is_bearer = www_auth
+            .as_deref()
+            .is_some_and(|value| value.to_ascii_lowercase().contains("bearer"));
+        let looks_like_oauth = challenge.resource_metadata.is_some()
+            || www_is_bearer
+            || (!oauth::has_explicit_authorization(headers) && headers.is_empty());
+        if looks_like_oauth {
+            return McpError::auth_required(message, challenge.resource_metadata);
+        }
     }
+    McpError::other(message)
 }
 
-async fn http_send(http: &HttpBackend, message: &Value) -> Result<reqwest::Response, String> {
+async fn http_send_once(
+    http: &HttpBackend,
+    message: &Value,
+    bearer: Option<&str>,
+) -> Result<reqwest::Response, McpError> {
     let session = http.session_id.lock().await.clone();
     let version = http.protocol_version.lock().await.clone();
     let mut request = http
@@ -958,10 +1193,42 @@ async fn http_send(http: &HttpBackend, message: &Value) -> Result<reqwest::Respo
         request = request.header("MCP-Protocol-Version", version);
     }
     request = apply_headers(request, &http.headers);
+    if let Some(token) = bearer {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
     request
         .send()
         .await
-        .map_err(|err| format!("HTTP 请求失败：{err}"))
+        .map_err(|err| McpError::other(format!("HTTP 请求失败：{err}")))
+}
+
+async fn http_send(http: &HttpBackend, message: &Value) -> Result<reqwest::Response, McpError> {
+    let use_oauth = http.auth_file.is_some() && !oauth::has_explicit_authorization(&http.headers);
+    let initial_token = if use_oauth {
+        if let Some(auth_file) = http.auth_file.as_deref() {
+            oauth::get_valid_bearer_token(&http.client, auth_file, &http.url).await
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let response = http_send_once(http, message, initial_token.as_deref()).await?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED && use_oauth {
+        if let Some(auth_file) = http.auth_file.as_deref() {
+            if let Ok(Some(fresh)) = oauth::refresh_bearer_token(
+                &http.client,
+                auth_file,
+                &http.url,
+                initial_token.as_deref(),
+            )
+            .await
+            {
+                return http_send_once(http, message, Some(&fresh)).await;
+            }
+        }
+    }
+    Ok(response)
 }
 
 async fn http_store_session(http: &HttpBackend, response: &reqwest::Response) {
@@ -1038,7 +1305,7 @@ async fn pump_sse(
     Ok(())
 }
 
-async fn http_request(http: &HttpBackend, method: &str, params: Value) -> Result<Value, String> {
+async fn http_request(http: &HttpBackend, method: &str, params: Value) -> Result<Value, McpError> {
     let id = http.next_id.fetch_add(1, Ordering::SeqCst);
     let message = json!({
         "jsonrpc": "2.0",
@@ -1050,7 +1317,7 @@ async fn http_request(http: &HttpBackend, method: &str, params: Value) -> Result
     http_store_session(http, &response).await;
     let status = response.status();
     if !status.is_success() {
-        return Err(http_error(response, status).await);
+        return Err(http_error(response, status, &http.headers).await);
     }
     let content_type = response
         .headers()
@@ -1073,28 +1340,31 @@ async fn http_request(http: &HttpBackend, method: &str, params: Value) -> Result
             }
             false
         })
-        .await?;
-        outcome.unwrap_or_else(|| Err(format!("MCP 方法 {method} 的 SSE 响应中没有结果")))
+        .await
+        .map_err(McpError::other)?;
+        outcome
+            .unwrap_or_else(|| Err(format!("MCP 方法 {method} 的 SSE 响应中没有结果")))
+            .map_err(McpError::other)
     } else {
         let text = response
             .text()
             .await
-            .map_err(|err| format!("读取 MCP 响应失败：{err}"))?;
+            .map_err(|err| McpError::other(format!("读取 MCP 响应失败：{err}")))?;
         if text.trim().is_empty() {
-            return Err(format!("MCP 方法 {method} 返回了空响应"));
+            return Err(McpError::other(format!("MCP 方法 {method} 返回了空响应")));
         }
         let message: Value = serde_json::from_str(&text)
-            .map_err(|err| format!("MCP 响应不是有效 JSON：{err}"))?;
-        jsonrpc_result(&message)
+            .map_err(|err| McpError::other(format!("MCP 响应不是有效 JSON：{err}")))?;
+        jsonrpc_result(&message).map_err(McpError::other)
     }
 }
 
-async fn http_post_notification(http: &HttpBackend, message: &Value) -> Result<(), String> {
+async fn http_post_notification(http: &HttpBackend, message: &Value) -> Result<(), McpError> {
     let response = http_send(http, message).await?;
     http_store_session(http, &response).await;
     let status = response.status();
     if !status.is_success() {
-        return Err(http_error(response, status).await);
+        return Err(http_error(response, status, &http.headers).await);
     }
     Ok(())
 }
@@ -1114,42 +1384,79 @@ async fn connect_sse(
     id: &str,
     config: &McpServerConfig,
     timeout: Duration,
-) -> Result<SseBackend, String> {
+    auth_file: Option<&Path>,
+) -> Result<SseBackend, McpError> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .build()
-        .map_err(|err| format!("MCP 服务 \"{id}\" 创建 HTTP 客户端失败：{err}"))?;
+        .map_err(|err| McpError::other(format!("MCP 服务 \"{id}\" 创建 HTTP 客户端失败：{err}")))?;
     let base_url = config.url.trim().to_string();
-    let request = client
-        .get(&base_url)
-        .header("Accept", "text/event-stream")
-        .header("Cache-Control", "no-cache");
-    let request = apply_headers(request, &config.headers);
-    let mut response = request
-        .send()
+    let use_oauth = auth_file.is_some() && !oauth::has_explicit_authorization(&config.headers);
+    let initial_token = if use_oauth {
+        if let Some(path) = auth_file {
+            oauth::get_valid_bearer_token(&client, path, &base_url).await
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let send_get = |token: Option<&str>| {
+        let request = client
+            .get(&base_url)
+            .header("Accept", "text/event-stream")
+            .header("Cache-Control", "no-cache");
+        let mut request = apply_headers(request, &config.headers);
+        if let Some(token) = token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        request.send()
+    };
+    let mut response = send_get(initial_token.as_deref())
         .await
-        .map_err(|err| format!("MCP 服务 \"{id}\" SSE 连接失败：{err}"))?;
+        .map_err(|err| McpError::other(format!("MCP 服务 \"{id}\" SSE 连接失败：{err}")))?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED && use_oauth {
+        if let Some(path) = auth_file {
+            if let Ok(Some(fresh)) =
+                oauth::refresh_bearer_token(&client, path, &base_url, initial_token.as_deref())
+                    .await
+            {
+                response = send_get(Some(&fresh)).await.map_err(|err| {
+                    McpError::other(format!("MCP 服务 \"{id}\" SSE 连接失败：{err}"))
+                })?;
+            }
+        }
+    }
     let status = response.status();
     if !status.is_success() {
-        return Err(format!(
-            "MCP 服务 \"{id}\" SSE 连接失败：{}",
-            http_error(response, status).await
-        ));
+        return Err(
+            http_error(response, status, &config.headers)
+                .await
+                .with_prefix(&format!("MCP 服务 \"{id}\" SSE 连接失败：")),
+        );
     }
     let mut buffer = String::new();
     let deadline = tokio::time::Instant::now() + timeout;
     let endpoint = loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
-            return Err(format!("MCP 服务 \"{id}\" 等待 SSE endpoint 超时"));
+            return Err(McpError::other(format!(
+                "MCP 服务 \"{id}\" 等待 SSE endpoint 超时"
+            )));
         }
         let chunk = match tokio::time::timeout(remaining, response.chunk()).await {
             Ok(Ok(chunk)) => chunk,
-            Ok(Err(err)) => return Err(format!("读取 SSE 流失败：{err}")),
-            Err(_) => return Err(format!("MCP 服务 \"{id}\" 等待 SSE endpoint 超时")),
+            Ok(Err(err)) => return Err(McpError::other(format!("读取 SSE 流失败：{err}"))),
+            Err(_) => {
+                return Err(McpError::other(format!(
+                    "MCP 服务 \"{id}\" 等待 SSE endpoint 超时"
+                )))
+            }
         };
         let Some(bytes) = chunk else {
-            return Err(format!("MCP 服务 \"{id}\" SSE 连接已关闭"));
+            return Err(McpError::other(format!(
+                "MCP 服务 \"{id}\" SSE 连接已关闭"
+            )));
         };
         buffer.push_str(&String::from_utf8_lossy(&bytes));
         if buffer.contains('\r') {
@@ -1159,7 +1466,7 @@ async fn connect_sse(
         while let Some(block) = take_sse_block(&mut buffer) {
             let (event, data) = parse_sse_block(&block);
             if event == "endpoint" && !data.is_empty() {
-                found = Some(resolve_url(&base_url, &data)?);
+                found = Some(resolve_url(&base_url, &data).map_err(McpError::other)?);
                 break;
             }
         }
@@ -1169,7 +1476,7 @@ async fn connect_sse(
     };
     let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
     let pending_reader = pending.clone();
-    tokio::spawn(async move {
+    let reader_task = tokio::spawn(async move {
         loop {
             while let Some(block) = take_sse_block(&mut buffer) {
                 let (_event, data) = parse_sse_block(&block);
@@ -1191,24 +1498,78 @@ async fn connect_sse(
             }
         }
         fail_pending(&pending_reader, "SSE 连接已断开");
-    });
+    })
+    .abort_handle();
     Ok(SseBackend {
         client,
+        server_url: base_url,
         endpoint: AsyncMutex::new(endpoint),
         headers: config.headers.clone(),
+        auth_file: auth_file.map(Path::to_path_buf),
         pending,
         next_id: AtomicU64::new(1),
+        _tasks: AbortOnDrop(vec![reader_task]),
     })
 }
 
-async fn sse_request(sse: &SseBackend, method: &str, params: Value) -> Result<Value, String> {
+async fn sse_post_with_auth(
+    sse: &SseBackend,
+    endpoint: &str,
+    message: &Value,
+) -> Result<reqwest::Response, McpError> {
+    let use_oauth = sse.auth_file.is_some() && !oauth::has_explicit_authorization(&sse.headers);
+    let initial_token = if use_oauth {
+        if let Some(path) = sse.auth_file.as_deref() {
+            oauth::get_valid_bearer_token(&sse.client, path, &sse.server_url).await
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let send_post = |token: Option<&str>| {
+        let request = sse
+            .client
+            .post(endpoint)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .json(message);
+        let mut request = apply_headers(request, &sse.headers);
+        if let Some(token) = token {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        request.send()
+    };
+    let response = send_post(initial_token.as_deref())
+        .await
+        .map_err(|err| McpError::other(format!("SSE 消息发送失败：{err}")))?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED && use_oauth {
+        if let Some(path) = sse.auth_file.as_deref() {
+            if let Ok(Some(fresh)) = oauth::refresh_bearer_token(
+                &sse.client,
+                path,
+                &sse.server_url,
+                initial_token.as_deref(),
+            )
+            .await
+            {
+                return send_post(Some(&fresh))
+                    .await
+                    .map_err(|err| McpError::other(format!("SSE 消息发送失败：{err}")));
+            }
+        }
+    }
+    Ok(response)
+}
+
+async fn sse_request(sse: &SseBackend, method: &str, params: Value) -> Result<Value, McpError> {
     let id = sse.next_id.fetch_add(1, Ordering::SeqCst);
     let (tx, rx) = oneshot::channel();
     {
         let mut pending = sse
             .pending
             .lock()
-            .map_err(|_| "MCP 请求表已损坏".to_string())?;
+            .map_err(|_| McpError::other("MCP 请求表已损坏"))?;
         pending.insert(id, tx);
     }
     let _guard = PendingGuard {
@@ -1222,20 +1583,10 @@ async fn sse_request(sse: &SseBackend, method: &str, params: Value) -> Result<Va
         "params": params,
     });
     let endpoint = sse.endpoint.lock().await.clone();
-    let request = sse
-        .client
-        .post(&endpoint)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .json(&message);
-    let request = apply_headers(request, &sse.headers);
-    let response = request
-        .send()
-        .await
-        .map_err(|err| format!("SSE 消息发送失败：{err}"))?;
+    let response = sse_post_with_auth(sse, &endpoint, &message).await?;
     let status = response.status();
     if !status.is_success() {
-        return Err(http_error(response, status).await);
+        return Err(http_error(response, status, &sse.headers).await);
     }
     // Some servers reply directly in the POST response instead of the event stream.
     let content_type = response
@@ -1248,32 +1599,22 @@ async fn sse_request(sse: &SseBackend, method: &str, params: Value) -> Result<Va
         let text = response.text().await.unwrap_or_default();
         if let Ok(message) = serde_json::from_str::<Value>(&text) {
             if message.get("id").and_then(Value::as_u64) == Some(id) {
-                return jsonrpc_result(&message);
+                return jsonrpc_result(&message).map_err(McpError::other);
             }
         }
     }
     match rx.await {
-        Ok(result) => result,
-        Err(_) => Err("SSE 连接已断开".into()),
+        Ok(result) => result.map_err(McpError::other),
+        Err(_) => Err(McpError::other("SSE 连接已断开")),
     }
 }
 
-async fn sse_post_notification(sse: &SseBackend, message: &Value) -> Result<(), String> {
+async fn sse_post_notification(sse: &SseBackend, message: &Value) -> Result<(), McpError> {
     let endpoint = sse.endpoint.lock().await.clone();
-    let request = sse
-        .client
-        .post(&endpoint)
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .json(message);
-    let request = apply_headers(request, &sse.headers);
-    let response = request
-        .send()
-        .await
-        .map_err(|err| format!("SSE 消息发送失败：{err}"))?;
+    let response = sse_post_with_auth(sse, &endpoint, message).await?;
     let status = response.status();
     if !status.is_success() {
-        return Err(http_error(response, status).await);
+        return Err(http_error(response, status, &sse.headers).await);
     }
     Ok(())
 }
@@ -1359,27 +1700,206 @@ fn unique_tool_name(base: String, used: &mut HashSet<String>) -> String {
     base
 }
 
-/// Connects every globally enabled stdio MCP server (minus the session's disabled ids) and
-/// returns their tools. A server that fails to start or list tools is skipped for this turn.
+/// Connects to one MCP server, lists its advertised tools, and closes the connection.
+pub async fn probe_server(
+    id: &str,
+    config: &McpServerConfig,
+    cwd: Option<&Path>,
+    auth_file: Option<&Path>,
+) -> McpProbeResult {
+    let started = Instant::now();
+    if let Some(tool) = &config.builtin_replacement {
+        return McpProbeResult {
+            server_id: id.to_string(),
+            tools: Vec::new(),
+            error: Some(format!("已由 1z 内置工具 {tool} 提供")),
+            latency_ms: started.elapsed().as_millis() as u64,
+            auth_required: false,
+            resource_metadata: None,
+        };
+    }
+    if let Some(reason) = &config.unsupported_reason {
+        return McpProbeResult {
+            server_id: id.to_string(),
+            tools: Vec::new(),
+            error: Some(reason.clone()),
+            latency_ms: started.elapsed().as_millis() as u64,
+            auth_required: false,
+            resource_metadata: None,
+        };
+    }
+    let client = match McpClient::connect_inner(id, config, cwd, auth_file).await {
+        Ok(client) => client,
+        Err(err) => {
+            return McpProbeResult {
+                server_id: id.to_string(),
+                tools: Vec::new(),
+                error: Some(err.message),
+                latency_ms: started.elapsed().as_millis() as u64,
+                auth_required: err.auth_required,
+                resource_metadata: err.resource_metadata,
+            };
+        }
+    };
+    let listed = match client.list_tools_inner().await {
+        Ok(listed) => listed,
+        Err(err) => {
+            return McpProbeResult {
+                server_id: id.to_string(),
+                tools: Vec::new(),
+                error: Some(format!("获取工具列表失败：{}", err.message)),
+                latency_ms: started.elapsed().as_millis() as u64,
+                auth_required: err.auth_required,
+                resource_metadata: err.resource_metadata,
+            };
+        }
+    };
+    let mut used_names: HashSet<String> = HashSet::new();
+    let tools = listed
+        .into_iter()
+        .map(|info| {
+            let full_name = unique_tool_name(mcp_tool_name(id, &info.name), &mut used_names);
+            McpToolSummary {
+                name: info.name,
+                full_name,
+                description: info.description.trim().to_string(),
+            }
+        })
+        .collect();
+    McpProbeResult {
+        server_id: id.to_string(),
+        tools,
+        error: None,
+        latency_ms: started.elapsed().as_millis() as u64,
+        auth_required: false,
+        resource_metadata: None,
+    }
+}
+
+/// Probes `servers` concurrently on a background thread and invokes `on_result` as each server
+/// finishes. Cancelling the returned handle aborts any remaining in-flight probes cleanly.
+pub fn spawn_probe_servers(
+    servers: Vec<(String, McpServerConfig)>,
+    cwd: Option<PathBuf>,
+    auth_file: Option<PathBuf>,
+    on_result: impl Fn(McpProbeResult) + Send + Sync + 'static,
+) -> Result<McpProbeHandle, String> {
+    let handle = McpProbeHandle::default();
+    if servers.is_empty() {
+        return Ok(handle);
+    }
+    let cancel = handle.token.clone();
+    std::thread::Builder::new()
+        .name("1z-mcp-probe".into())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(err) => {
+                    for (id, _) in servers {
+                        on_result(McpProbeResult {
+                            server_id: id,
+                            tools: Vec::new(),
+                            error: Some(format!("无法启动 MCP 探测运行时：{err}")),
+                            latency_ms: 0,
+                            auth_required: false,
+                            resource_metadata: None,
+                        });
+                    }
+                    return;
+                }
+            };
+            runtime.block_on(async move {
+                let mut set = JoinSet::new();
+                for (id, config) in servers {
+                    let cwd = cwd.clone();
+                    let auth_file = auth_file.clone();
+                    let cancel = cancel.clone();
+                    set.spawn(async move {
+                        tokio::select! {
+                            result = probe_server(&id, &config, cwd.as_deref(), auth_file.as_deref()) => Some(result),
+                            _ = cancel.cancelled() => None,
+                        }
+                    });
+                }
+                while let Some(outcome) = set.join_next().await {
+                    if let Ok(Some(result)) = outcome {
+                        on_result(result);
+                    }
+                }
+            });
+        })
+        .map_err(|err| format!("无法启动 MCP 探测线程：{err}"))?;
+    Ok(handle)
+}
+
+/// Connects every active MCP server for a session (supported servers where the session override,
+/// or CodeBuddy's global default when not overridden, is enabled) and returns their tools.
+/// A server that fails to start or list tools is skipped for this turn.
 pub async fn connect_enabled_tools(
     config: &McpConfigSnapshot,
-    disabled: &[String],
+    overrides: &BTreeMap<String, bool>,
     cwd: Option<&Path>,
+    auth_file: Option<&Path>,
 ) -> Vec<Arc<dyn AgentTool>> {
+    let active: Vec<(String, McpServerConfig)> = config
+        .servers
+        .iter()
+        .filter(|(id, server)| {
+            server.is_supported() && overrides.get(*id).copied().unwrap_or(server.enabled)
+        })
+        .map(|(id, server)| (id.clone(), server.clone()))
+        .collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
+    let cwd_owned = cwd.map(Path::to_path_buf);
+    let auth_owned = auth_file.map(Path::to_path_buf);
+    let mut set = JoinSet::new();
+    for (id, server) in active {
+        let cwd = cwd_owned.clone();
+        let auth_file = auth_owned.clone();
+        set.spawn(async move {
+            let client = match McpClient::connect_with_auth(
+                &id,
+                &server,
+                cwd.as_deref(),
+                auth_file.as_deref(),
+            )
+            .await
+            {
+                Ok(client) => client,
+                Err(err) => {
+                    eprintln!("MCP server \"{id}\" connect failed: {err}");
+                    return None;
+                }
+            };
+            let listed = match client.list_tools().await {
+                Ok(listed) => listed,
+                Err(err) => {
+                    eprintln!("MCP server \"{id}\" tools/list failed: {err}");
+                    return None;
+                }
+            };
+            Some((id, client, listed))
+        });
+    }
+    let mut connected: Vec<(String, Arc<McpClient>, Vec<McpToolInfo>)> = Vec::new();
+    while let Some(outcome) = set.join_next().await {
+        if let Ok(Some(entry)) = outcome {
+            connected.push(entry);
+        }
+    }
+    // Keep deterministic tool registration order across runs.
+    connected.sort_by(|a, b| a.0.cmp(&b.0));
+
     let mut tools: Vec<Arc<dyn AgentTool>> = Vec::new();
     let mut used_names: HashSet<String> = HashSet::new();
-    for (id, server) in &config.servers {
-        if !server.is_usable() || disabled.iter().any(|off| off == id) {
-            continue;
-        }
-        let Ok(client) = McpClient::connect(id, server, cwd).await else {
-            continue;
-        };
-        let Ok(listed) = client.list_tools().await else {
-            continue;
-        };
+    for (id, client, listed) in connected {
         for info in listed {
-            let schema_name = unique_tool_name(mcp_tool_name(id, &info.name), &mut used_names);
+            let schema_name = unique_tool_name(mcp_tool_name(&id, &info.name), &mut used_names);
             let description = if info.description.trim().is_empty() {
                 format!("MCP tool `{}` provided by server `{id}`.", info.name)
             } else {
@@ -1623,7 +2143,7 @@ server.serve_forever()
         let body = json!({
             "mcpServers": {
                 "fake": { "command": python, "args": ["-u", script], "disabled": false },
-                "disabled-one": { "command": python, "args": [], "disabled": true },
+                "disabled-one": { "command": python, "args": ["-u", script], "disabled": true },
                 "remote": { "url": "http://localhost:9999/mcp", "transportType": "http" },
                 "placeholder": { "disabled": true }
             }
@@ -1701,12 +2221,30 @@ server.serve_forever()
             "config error: {:?}",
             snapshot.error
         );
-        assert!(snapshot.active_servers(&[]).contains(&"fake".to_string()));
-        assert!(snapshot.active_servers(&[]).contains(&"remote".to_string()));
+        let empty = BTreeMap::new();
+        assert!(snapshot.active_servers(&empty).contains(&"fake".to_string()));
+        assert!(snapshot.active_servers(&empty).contains(&"remote".to_string()));
         assert!(!snapshot
-            .active_servers(&["fake".to_string()])
+            .active_servers(&empty)
+            .contains(&"disabled-one".to_string()));
+
+        let mut disable_fake = BTreeMap::new();
+        disable_fake.insert("fake".to_string(), false);
+        assert!(!snapshot
+            .active_servers(&disable_fake)
             .contains(&"fake".to_string()));
-        let tools = connect_enabled_tools(&snapshot, &[], Some(&dir)).await;
+
+        // Session-level override enables a globally disabled server.
+        let mut enable_disabled = BTreeMap::new();
+        enable_disabled.insert("fake".to_string(), false);
+        enable_disabled.insert("remote".to_string(), false);
+        enable_disabled.insert("disabled-one".to_string(), true);
+        assert_eq!(
+            snapshot.active_servers(&enable_disabled),
+            vec!["disabled-one".to_string()]
+        );
+
+        let tools = connect_enabled_tools(&snapshot, &empty, Some(&dir), None).await;
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].schema().name, "mcp__fake__echo");
         assert!(tools[0].schema().description.contains("Echo"));
@@ -1716,27 +2254,72 @@ server.serve_forever()
                 "call-1",
                 json!({"text": "hello"}),
                 CancellationToken::new(),
-                noop,
+                noop.clone(),
             )
             .await
             .unwrap();
         assert!(result_text(&result).contains("echo: hello"));
 
         // Session-level disabling skips the server entirely.
-        assert!(connect_enabled_tools(&snapshot, &["fake".to_string()], Some(&dir))
+        assert!(connect_enabled_tools(&snapshot, &disable_fake, Some(&dir), None)
             .await
             .is_empty());
+
+        // Session-level enabling connects a globally disabled server and exposes its tools.
+        let overridden_tools =
+            connect_enabled_tools(&snapshot, &enable_disabled, Some(&dir), None).await;
+        assert_eq!(overridden_tools.len(), 1);
+        assert_eq!(
+            overridden_tools[0].schema().name,
+            "mcp__disabled-one__echo"
+        );
+        let overridden_result = overridden_tools[0]
+            .execute(
+                "call-2",
+                json!({"text": "from-disabled"}),
+                CancellationToken::new(),
+                noop,
+            )
+            .await
+            .unwrap();
+        assert!(result_text(&overridden_result).contains("echo: from-disabled"));
+
+        // Probing reports advertised tools on healthy servers and errors on unreachable ones.
+        let ok_probe =
+            probe_server("disabled-one", &snapshot.servers["disabled-one"], Some(&dir), None)
+                .await;
+        assert!(ok_probe.error.is_none(), "probe error: {:?}", ok_probe.error);
+        assert_eq!(ok_probe.tools.len(), 1);
+        assert_eq!(ok_probe.tools[0].name, "echo");
+        assert_eq!(ok_probe.tools[0].full_name, "mcp__disabled-one__echo");
+        assert!(ok_probe.tools[0].description.contains("Echo"));
+
+        let bad_cfg = McpServerConfig {
+            command: python.clone(),
+            args: vec!["-c".into(), "import sys; sys.exit(1)".into()],
+            enabled: true,
+            ..Default::default()
+        };
+        let err_probe = probe_server("broken", &bad_cfg, Some(&dir), None).await;
+        assert!(err_probe.error.is_some());
+        assert!(err_probe.tools.is_empty());
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn run_with_mcp(python: &str, dir: &Path, disabled: Vec<String>) -> Vec<AgentMessage> {
+    fn run_with_mcp(
+        python: &str,
+        dir: &Path,
+        tool_name: &str,
+        overrides: BTreeMap<String, bool>,
+    ) -> Vec<AgentMessage> {
         let workspace = dir.join("ws");
         std::fs::create_dir_all(&workspace).unwrap();
         let (paths, _snapshot) = write_codebuddy_config(python, dir);
         let (tx, rx) = channel();
         let provider = FauxProvider::new(
             FauxScript::new()
-                .with_tool_call("mcp__fake__echo", json!({"text": "hello"}))
+                .with_tool_call(tool_name, json!({"text": "hello"}))
                 .with_text("FINAL ANSWER"),
         );
         let model = provider.default_model().clone();
@@ -1762,7 +2345,7 @@ server.serve_forever()
                 images: Vec::new(),
                 config: crate::config::AppConfig::default(),
                 model_config: Default::default(),
-                disabled_mcps: disabled,
+                mcp_overrides: overrides,
                 disabled_skills: Vec::new(),
                 mode: Default::default(),
                 mode_state: Default::default(),
@@ -1811,12 +2394,12 @@ server.serve_forever()
     }
 
     #[tokio::test]
-    async fn agent_runs_mcp_tools_and_respects_session_disable() {
+    async fn agent_runs_mcp_tools_and_respects_session_overrides() {
         let Some((python, dir)) = fake_server() else {
             eprintln!("python is not available; skipping MCP agent test");
             return;
         };
-        let messages = run_with_mcp(&python, &dir, Vec::new());
+        let messages = run_with_mcp(&python, &dir, "mcp__fake__echo", BTreeMap::new());
         let results = tool_results_text(&messages);
         assert!(results.contains("echo: hello"), "unexpected results: {results}");
         assert!(messages.iter().any(|message| matches!(
@@ -1829,8 +2412,24 @@ server.serve_forever()
         )));
 
         // Disabled for the session: the remote tool is not registered and never runs.
-        let disabled = run_with_mcp(&python, &dir, vec!["fake".into()]);
+        let mut disable_fake = BTreeMap::new();
+        disable_fake.insert("fake".into(), false);
+        let disabled = run_with_mcp(&python, &dir, "mcp__fake__echo", disable_fake);
         assert!(!tool_results_text(&disabled).contains("echo: hello"));
+
+        // Globally disabled, explicitly enabled for the session: tool runs normally.
+        let mut enable_disabled = BTreeMap::new();
+        enable_disabled.insert("disabled-one".into(), true);
+        let enabled = run_with_mcp(
+            &python,
+            &dir,
+            "mcp__disabled-one__echo",
+            enable_disabled,
+        );
+        assert!(
+            tool_results_text(&enabled).contains("echo: hello"),
+            "session-enabled MCP should run even when globally disabled"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

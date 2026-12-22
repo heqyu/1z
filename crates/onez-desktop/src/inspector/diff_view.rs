@@ -7,8 +7,11 @@ use super::{
 use crate::app::OnezApp;
 use crate::theme;
 use crate::widgets;
-use cpui::{Align, Color, CursorIcon, IconName, Key, Options, Scrollbar, Style, Theme, Ui, Window};
+use cpui::{
+    Align, Color, CursorIcon, IconName, Key, Options, Response, Scrollbar, Style, Theme, Ui, Window,
+};
 use onez_core::diff::{self as file_diff, DiffRow, DiffRowKind};
+use std::path::PathBuf;
 
 /// Minimum, default and minimum-rest sizes of the Diff window.
 const DIFF_MIN_WIDTH: f32 = 640.0;
@@ -40,7 +43,12 @@ enum DisplayEntry {
 }
 
 /// Open file and derived diff of the separate Diff window.
+///
+/// Snapshots its source `session_id` and `workspace` so the Diff window stays self-contained
+/// even when the user switches conversations or workspaces in the main window.
 pub(crate) struct DiffWindowState {
+    session_id: Option<String>,
+    workspace: PathBuf,
     file: ChangedFile,
     turn: Option<usize>,
     can_rollback: bool,
@@ -54,12 +62,17 @@ pub(crate) struct DiffWindowState {
     hunk_display: Vec<usize>,
     selected_hunk: Option<usize>,
     pending_scroll: Option<usize>,
+    /// Shared scroll offset of both side-by-side panes, in logical pixels.
+    scroll_target: Option<(f32, f32)>,
     max_old_units: f32,
     max_new_units: f32,
 }
 
 impl DiffWindowState {
+    #[allow(clippy::too_many_arguments)]
     fn new(
+        session_id: Option<String>,
+        workspace: PathBuf,
         file: ChangedFile,
         turn: Option<usize>,
         can_rollback: bool,
@@ -69,6 +82,8 @@ impl DiffWindowState {
         let rows = file_diff::diff_rows(&file.old, &file.new);
         let hunks = compute_hunks(&rows);
         let mut state = DiffWindowState {
+            session_id,
+            workspace,
             file,
             turn,
             can_rollback,
@@ -80,6 +95,7 @@ impl DiffWindowState {
             hunk_display: Vec::new(),
             selected_hunk: None,
             pending_scroll: None,
+            scroll_target: None,
             max_old_units: 0.0,
             max_new_units: 0.0,
         };
@@ -213,7 +229,7 @@ fn line_units(text: &str) -> f32 {
         .map(|ch| match ch {
             '\t' => 4.0,
             ch if ch.is_ascii() => 1.0,
-            _ => 1.75,
+            _ => 2.0,
         })
         .sum()
 }
@@ -276,12 +292,17 @@ impl OnezApp {
             })
         };
         if let Some((key, file, turn, can_rollback)) = picked {
+            let active_session = self.active_session_id();
             let unchanged = self.diff_view.as_ref().is_some_and(|view| {
-                view.file.path == file.path && view.turn == turn
+                view.session_id == active_session
+                    && view.file.path == file.path
+                    && view.turn == turn
             });
             self.changes_selected = Some(key);
             if !unchanged || self.diff_view.is_none() {
                 self.diff_view = Some(DiffWindowState::new(
+                    active_session,
+                    self.workspace.clone(),
                     file,
                     turn,
                     can_rollback,
@@ -289,11 +310,13 @@ impl OnezApp {
                     self.diff_fold_unchanged,
                 ));
             } else if let Some(view) = self.diff_view.as_mut() {
+                view.workspace = self.workspace.clone();
                 view.can_rollback = can_rollback;
                 view.file = file;
                 view.rows = file_diff::diff_rows(&view.file.old, &view.file.new);
                 view.hunks = compute_hunks(&view.rows);
                 view.selected_hunk = None;
+                view.scroll_target = None;
                 view.rebuild_entries();
                 view.recalculate_widths();
             }
@@ -314,6 +337,8 @@ impl OnezApp {
         can_rollback: bool,
     ) {
         self.diff_view = Some(DiffWindowState::new(
+            self.active_session_id(),
+            self.workspace.clone(),
             file.clone(),
             turn,
             can_rollback,
@@ -323,12 +348,28 @@ impl OnezApp {
         self.open_diff_window(ui);
     }
 
+    /// Disables rollback on an open Diff window when the matching file was rolled back from the
+    /// main window, without blanking the Diff window or touching another session's diff.
+    pub(crate) fn mark_diff_view_rolled_back(
+        &mut self,
+        session_id: Option<&str>,
+        path: Option<&str>,
+    ) {
+        if let Some(view) = self.diff_view.as_mut() {
+            let same_session = view.session_id.as_deref() == session_id;
+            let same_file = path.is_none_or(|p| view.file.path == p);
+            if same_session && same_file {
+                view.can_rollback = false;
+            }
+        }
+    }
+
     fn open_diff_window(&mut self, ui: &mut Ui) {
         let name = self
             .diff_view
             .as_ref()
             .map(|view| {
-                let display = workspace_relative(&view.file.path, &self.workspace);
+                let display = workspace_relative(&view.file.path, &view.workspace);
                 display
                     .rsplit(['/', '\\'])
                     .next()
@@ -355,12 +396,12 @@ impl OnezApp {
             });
             return;
         };
-        let display = workspace_relative(&view.file.path, &self.workspace).replace('\\', "/");
+        let display = workspace_relative(&view.file.path, &view.workspace).replace('\\', "/");
         let (name, dir) = split_path(&display);
         ui.set_title(format!("Diff · {name} - {}", theme::APP_NAME));
-        let mut close = ui.key_pressed(Key::F7);
-        if close {
-            ui.take_key(Key::F7);
+        let mut close = false;
+        if ui.take_key(Key::F7) {
+            view.navigate(1);
         }
         let mut open_external = false;
         let mut rollback = false;
@@ -438,6 +479,7 @@ impl OnezApp {
                         });
                     if changed || layout != view.layout {
                         view.layout = layout;
+                        view.scroll_target = None;
                     }
                     ui.container(Style::default().w(1).h(18).bg(t.border))
                         .children(|_| {});
@@ -467,7 +509,7 @@ impl OnezApp {
                     if resp.clicked() {
                         view.set_fold(!view.fold_unchanged);
                     }
-                    ui.text("F7 关闭")
+                    ui.text("F7 下一处变更")
                         .text_size(11.0)
                         .muted();
                 });
@@ -482,7 +524,7 @@ impl OnezApp {
                 });
             } else {
                 let pending_scroll = view.pending_scroll.take();
-                diff_body(ui, &view, pending_scroll, &mut fold_bar_clicked);
+                diff_body(ui, &mut view, pending_scroll, &mut fold_bar_clicked);
             }
         });
 
@@ -493,15 +535,24 @@ impl OnezApp {
             self.diff_fold_unchanged = view.fold_unchanged;
         }
         if open_external {
-            if let Err(err) = self.open_changes_diff(&view.file.path, view.turn) {
+            let session_id = view.session_id.as_deref().unwrap_or("diff");
+            if let Err(err) = self.write_and_launch_diff(
+                session_id,
+                &view.file.path,
+                &view.file.old,
+                &view.file.new,
+            ) {
                 ui.toast(&err);
             }
         }
         if rollback {
-            match self.rollback_changed_file(&view.file) {
+            match super::changes::rollback_file_in_workspace(&view.workspace, &view.file) {
                 Ok(()) => {
-                    self.changes_cache = None;
-                    self.changes_selected = None;
+                    if self.active_session_id() == view.session_id {
+                        self.rolled_back_paths.insert(view.file.path.clone());
+                        self.changes_cache = None;
+                        self.changes_selected = None;
+                    }
                     self.diff_view = None;
                     self.pending_toast = Some(format!("已回滚 {}", file_basename(&view.file.path)));
                     ui.close_window();
@@ -523,7 +574,7 @@ impl OnezApp {
 
 fn diff_body(
     ui: &mut Ui,
-    view: &DiffWindowState,
+    view: &mut DiffWindowState,
     pending: Option<usize>,
     fold_bar_clicked: &mut bool,
 ) {
@@ -533,60 +584,142 @@ fn diff_body(
         + MARKER_WIDTH
         + units_to_px(view.max_old_units.max(view.max_new_units)))
     .max(window_w - 8.0);
-    let old_col_w = LINE_NUM_WIDTH + MARKER_WIDTH + units_to_px(view.max_old_units);
-    let new_col_w = LINE_NUM_WIDTH + MARKER_WIDTH + units_to_px(view.max_new_units);
-    let col_w = old_col_w
-        .max(new_col_w)
-        .max(((window_w - 9.0) / 2.0).max(200.0));
-    let side_row_w = col_w * 2.0 + 1.0;
-    let row_w = match view.layout {
-        DiffLayout::SideBySide => side_row_w,
-        DiffLayout::Inline => inline_row_w,
-    };
-    let (_, scroll) = ui
-        .scroll()
-        .fill()
-        .both_axes()
-        .scrollbar(Scrollbar::Auto)
-        .children_with_response(|ui| {
-            for entry in &view.entries {
-                match *entry {
-                    DisplayEntry::Row(index) => {
-                        let row = &view.rows[index];
-                        match view.layout {
-                            DiffLayout::SideBySide => {
-                                side_row(ui, &t, row, col_w, side_row_w);
-                            }
-                            DiffLayout::Inline => {
+    match view.layout {
+        DiffLayout::Inline => {
+            let (_, scroll) = ui
+                .scroll()
+                .fill()
+                .both_axes()
+                .scrollbar(Scrollbar::Auto)
+                .children_with_response(|ui| {
+                    for entry in &view.entries {
+                        match *entry {
+                            DisplayEntry::Row(index) => {
+                                let row = &view.rows[index];
                                 inline_rows(ui, &t, row, inline_row_w);
                             }
+                            DisplayEntry::Fold(hidden) => {
+                                if fold_marker(ui, &t, hidden, inline_row_w, inline_row_w, true) {
+                                    *fold_bar_clicked = true;
+                                }
+                            }
                         }
                     }
-                    DisplayEntry::Fold(hidden) => {
-                        if fold_marker(ui, &t, hidden, row_w) {
-                            *fold_bar_clicked = true;
-                        }
-                    }
+                });
+            if let Some(index) = pending {
+                if index < view.entries.len() {
+                    let offset = view.entry_offset(index) - 2.0 * DIFF_ROW_HEIGHT;
+                    ui.set_scroll_offset(&scroll, offset.max(0.0));
                 }
             }
-        });
-    if let Some(index) = pending {
-        if index < view.entries.len() {
-            let offset = view.entry_offset(index) - 2.0 * DIFF_ROW_HEIGHT;
-            ui.set_scroll_offset(&scroll, offset.max(0.0));
+        }
+        DiffLayout::SideBySide => {
+            // Both panes always split the width equally and scroll horizontally together with
+            // one shared offset, so long lines stay aligned line for line.
+            let pane_w = ((window_w - 1.0) / 2.0).max(160.0);
+            let content_w = (LINE_NUM_WIDTH + MARKER_WIDTH
+                + units_to_px(view.max_old_units.max(view.max_new_units)))
+                .max(pane_w);
+            let previous = view.scroll_target;
+            let mut panes: Option<(Response, Response)> = None;
+            ui.row().w_fill().h_fill().children(|ui| {
+                let (_, left) = ui
+                    .scroll()
+                    .w(pane_w)
+                    .h_fill()
+                    .both_axes()
+                    .scrollbar(Scrollbar::Auto)
+                    .children_with_response(|ui| {
+                        render_side_pane(ui, &t, view, true, content_w, pane_w, fold_bar_clicked);
+                    });
+                ui.container(Style::default().w(1).h_fill().bg(t.border))
+                    .children(|_| {});
+                let (_, right) = ui
+                    .scroll()
+                    .w(pane_w)
+                    .h_fill()
+                    .both_axes()
+                    .scrollbar(Scrollbar::Auto)
+                    .children_with_response(|ui| {
+                        render_side_pane(ui, &t, view, false, content_w, pane_w, fold_bar_clicked);
+                    });
+                panes = Some((left, right));
+            });
+            let Some((left, right)) = panes else {
+                return;
+            };
+            let (lx, ly) = (ui.scroll_offset_x(&left), ui.scroll_offset(&left));
+            let (rx, ry) = (ui.scroll_offset_x(&right), ui.scroll_offset(&right));
+            let (px, py) = previous.unwrap_or((lx.min(rx), ly.min(ry)));
+            // Whichever pane moved since the last frame drives both axes.
+            let x = if (lx - px).abs() > 0.5 { lx } else { rx };
+            let y = if (ly - py).abs() > 0.5 { ly } else { ry };
+            if (x - lx).abs() > 0.5 {
+                ui.set_scroll_offset_x(&left, x);
+            }
+            if (x - rx).abs() > 0.5 {
+                ui.set_scroll_offset_x(&right, x);
+            }
+            let target_y = match pending {
+                Some(index) if index < view.entries.len() => {
+                    (view.entry_offset(index) - 2.0 * DIFF_ROW_HEIGHT).max(0.0)
+                }
+                _ => y,
+            };
+            if (target_y - ly).abs() > 0.5 {
+                ui.set_scroll_offset(&left, target_y);
+            }
+            if (target_y - ry).abs() > 0.5 {
+                ui.set_scroll_offset(&right, target_y);
+            }
+            view.scroll_target = Some((x, target_y));
         }
     }
 }
 
-fn removed_bg(t: &Theme) -> Color {
-    t.danger.mix(t.surface, 0.86)
+fn render_side_pane(
+    ui: &mut Ui,
+    t: &Theme,
+    view: &DiffWindowState,
+    old_side: bool,
+    content_w: f32,
+    pane_w: f32,
+    fold_bar_clicked: &mut bool,
+) {
+    for entry in &view.entries {
+        match *entry {
+            DisplayEntry::Row(index) => {
+                let row = &view.rows[index];
+                side_cell_for(ui, t, content_w, row, old_side);
+            }
+            DisplayEntry::Fold(hidden) => {
+                if fold_marker(ui, t, hidden, content_w, pane_w, old_side) {
+                    *fold_bar_clicked = true;
+                }
+            }
+        }
+    }
 }
 
-fn added_bg(t: &Theme) -> Color {
-    t.success.mix(t.surface, 0.86)
+fn side_cell_for(ui: &mut Ui, t: &Theme, width: f32, row: &DiffRow, old_side: bool) {
+    let (bg, marker, fg) = side_look(t, row, old_side);
+    side_cell(
+        ui,
+        t,
+        width,
+        if old_side { row.old_line } else { row.new_line },
+        if old_side {
+            &row.old_text
+        } else {
+            &row.new_text
+        },
+        bg,
+        marker,
+        fg,
+    );
 }
 
-fn side_row(ui: &mut Ui, t: &Theme, row: &DiffRow, col_w: f32, total_w: f32) {
+fn side_look(t: &Theme, row: &DiffRow, old_side: bool) -> (Color, &'static str, Color) {
     let (old_bg, new_bg) = match row.kind {
         DiffRowKind::Equal => (theme::transparent(), theme::transparent()),
         DiffRowKind::Delete => (removed_bg(t), theme::transparent()),
@@ -601,41 +734,24 @@ fn side_row(ui: &mut Ui, t: &Theme, row: &DiffRow, col_w: f32, total_w: f32) {
         DiffRowKind::Insert | DiffRowKind::Replace => "+",
         _ => " ",
     };
-    let old_fg = if row.kind == DiffRowKind::Equal {
+    let fg = if row.kind == DiffRowKind::Equal {
         t.secondary_foreground
     } else {
         t.foreground
     };
-    let new_fg = if row.kind == DiffRowKind::Equal {
-        t.secondary_foreground
+    if old_side {
+        (old_bg, old_marker, fg)
     } else {
-        t.foreground
-    };
-    ui.container(Style::row().w(total_w).h(DIFF_ROW_HEIGHT).items_center())
-        .children(|ui| {
-            side_cell(
-                ui,
-                t,
-                col_w,
-                row.old_line,
-                &row.old_text,
-                old_bg,
-                old_marker,
-                old_fg,
-            );
-            ui.container(Style::default().w(1).h_fill().bg(t.border))
-                .children(|_| {});
-            side_cell(
-                ui,
-                t,
-                col_w,
-                row.new_line,
-                &row.new_text,
-                new_bg,
-                new_marker,
-                new_fg,
-            );
-        });
+        (new_bg, new_marker, fg)
+    }
+}
+
+fn removed_bg(t: &Theme) -> Color {
+    t.danger.mix(t.surface, 0.86)
+}
+
+fn added_bg(t: &Theme) -> Color {
+    t.success.mix(t.surface, 0.86)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -805,30 +921,52 @@ fn inline_line(
     });
 }
 
-fn fold_marker(ui: &mut Ui, t: &Theme, hidden: usize, row_w: f32) -> bool {
+fn fold_marker(
+    ui: &mut Ui,
+    t: &Theme,
+    hidden: usize,
+    rect_w: f32,
+    align_w: f32,
+    labelled: bool,
+) -> bool {
     let (_, resp) = ui
         .container(
             Style::row()
-                .w(row_w)
+                .w(rect_w)
                 .h(DIFF_ROW_HEIGHT)
                 .bg(theme::soft(t, t.accent))
                 .items_center()
-                .justify_center()
+                .justify_start()
                 .gap(6),
         )
         .hover(|s| s.bg(theme::softer(t, t.accent)))
         .children_with_response(|ui| {
-            ui.icon(IconName::ExpandAll)
-                .size(12)
-                .text_color(t.accent);
-            ui.text(format!("已折叠 {hidden} 行未变更内容 · 点击展开全部"))
-                .text_size(11.5)
-                .text_color(t.accent);
+            // The label stays inside the visible pane while the bar spans the full content width.
+            ui.container(
+                Style::row()
+                    .w(align_w)
+                    .justify_center()
+                    .items_center()
+                    .gap(6),
+            )
+            .children(|ui| {
+                if labelled {
+                    ui.icon(IconName::ExpandAll)
+                        .size(12)
+                        .text_color(t.accent);
+                    ui.text(format!("已折叠 {hidden} 行未变更内容 · 点击展开全部"))
+                        .text_size(11.5)
+                        .text_color(t.accent)
+                        .truncate();
+                }
+            });
         });
     if resp.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
     }
-    ui.tooltip(&resp, "展开全部内容");
+    if labelled {
+        ui.tooltip(&resp, "展开全部内容");
+    }
     resp.clicked()
 }
 

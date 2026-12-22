@@ -140,7 +140,6 @@ impl OnezApp {
     fn reset_inspector_state(&mut self) {
         self.changes_cache = None;
         self.changes_selected = None;
-        self.diff_view = None;
         self.rolled_back_paths.clear();
         self.changes_collapsed_turns.clear();
         self.changes_row_rects.clear();

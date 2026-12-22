@@ -1,12 +1,13 @@
 //! Session configuration, toggles and assembled prompt preview.
 
-use super::editor::open_with_system;
+use super::editor::open_path_with_editor;
 use super::{card_style, hint, inspector_ghost_button, inspector_link_button};
-use crate::app::{OnezApp, Page};
+use crate::app::{McpProbeState, OnezApp, Page, SettingsSection};
 use crate::theme;
 use crate::widgets;
 use cpui::{CursorIcon, IconName, Style, Theme, Ui};
 use onez_core::agent::PromptOptions;
+use onez_core::mcp::{McpServerConfig, McpToolSummary};
 use onez_core::paths::display_path;
 use onez_core::util;
 use std::path::PathBuf;
@@ -18,10 +19,10 @@ impl OnezApp {
             .selected_model_info()
             .map(|m| m.id)
             .unwrap_or_else(|| "未选择模型".to_string());
-        let disabled_mcps = self
+        let mcp_overrides = self
             .session
             .as_ref()
-            .map(|session| session.disabled_mcps.clone())
+            .map(|session| session.mcp_overrides.clone())
             .unwrap_or_default();
         let disabled_skills = self
             .session
@@ -29,18 +30,29 @@ impl OnezApp {
             .map(|session| session.disabled_skills.clone())
             .unwrap_or_default();
         let mcp_config = onez_core::mcp::load_codebuddy_config(&self.paths);
-        let active_mcp = mcp_config.active_servers(&disabled_mcps);
+        let active_mcp = mcp_config.active_servers(&mcp_overrides);
         let mcp_error = mcp_config.error.clone();
-        let mcp_servers: Vec<(String, bool)> = mcp_config
+        let mcp_servers: Vec<(String, McpServerConfig)> = mcp_config
             .servers
             .iter()
-            .filter(|(_, cfg)| {
-                cfg.unsupported_reason.is_none()
-                    && cfg.builtin_replacement.is_none()
-                    && (!cfg.command.trim().is_empty() || !cfg.url.trim().is_empty())
-            })
-            .map(|(id, cfg)| (id.clone(), cfg.enabled))
+            .filter(|(_, cfg)| cfg.is_supported())
+            .map(|(id, cfg)| (id.clone(), cfg.clone()))
             .collect();
+        let auto_probe: Vec<(String, McpServerConfig)> = mcp_servers
+            .iter()
+            .filter(|(id, _)| mcp_config.server_enabled(id, &mcp_overrides))
+            .cloned()
+            .collect();
+        self.probe_mcp_servers(auto_probe, false);
+        let mcp_rows: Vec<(String, McpServerConfig, bool, Option<McpProbeState>)> = mcp_servers
+            .iter()
+            .map(|(id, cfg)| {
+                let enabled = mcp_config.server_enabled(id, &mcp_overrides);
+                let probe = self.mcp_probe_state(id, cfg).cloned();
+                (id.clone(), cfg.clone(), enabled, probe)
+            })
+            .collect();
+        let expanded_mcps = self.mcp_expanded.clone();
         let goal = self
             .session
             .as_ref()
@@ -73,11 +85,33 @@ impl OnezApp {
         let mut expanded_sections = self.prompt_sections_expanded.clone();
 
         let mut goto: Option<Page> = None;
+        let mut goto_mcp_settings = false;
         let mut draft: Option<String> = None;
         let mut toggle_skill: Option<(String, bool)> = None;
         let mut toggle_mcp: Option<(String, bool)> = None;
+        let mut toggle_mcp_expand: Option<String> = None;
+        let mut reprobe_all_mcp = false;
+        let mut reprobe_one_mcp: Option<(String, McpServerConfig)> = None;
+        let mut authorize_mcp: Option<(String, McpServerConfig, Option<String>)> = None;
+        let mut cancel_auth_mcp: Option<(String, McpServerConfig)> = None;
         let mut open_file: Option<PathBuf> = None;
+        let mut open_review_templates_dir = false;
+        let mut apply_review_template: Option<String> = None;
+        let mut clear_review_rules = false;
         let mut toggle_section: Option<String> = None;
+
+        let review_rules_path = onez_core::paths::AppPaths::project_review_rules_file(&self.workspace);
+        let review_rules = onez_core::subagent::load_project_review_rules(&self.workspace);
+        let review_templates = onez_core::subagent::list_review_rule_templates(&self.paths);
+        if !review_templates
+            .iter()
+            .any(|item| item.id == self.selected_review_template)
+        {
+            if let Some(first) = review_templates.first() {
+                self.selected_review_template = first.id.clone();
+            }
+        }
+        let mut selected_review_template = self.selected_review_template.clone();
 
         // Session goal card.
         ui.container(card_style(&t)).children(|ui| {
@@ -152,53 +186,191 @@ impl OnezApp {
 
         // MCP card.
         ui.container(card_style(&t)).children(|ui| {
-            let enabled_count = mcp_servers
-                .iter()
-                .filter(|(id, global)| *global && !disabled_mcps.iter().any(|item| item == id))
-                .count();
+            let enabled_count = mcp_rows.iter().filter(|(_, _, enabled, _)| *enabled).count();
             ui.row()
                 .w_fill()
                 .items_center()
                 .justify_between()
                 .children(|ui| {
-                    ui.text(format!("MCP 服务 {enabled_count} / {}", mcp_servers.len()))
+                    ui.text(format!("MCP 服务 {enabled_count} / {}", mcp_rows.len()))
                         .text_size(13.0)
                         .font_medium();
-                    if inspector_link_button(ui, "管理") {
-                        goto = Some(Page::Settings);
-                    }
+                    ui.row().items_center().gap(10).children(|ui| {
+                        if enabled_count > 0 && inspector_link_button(ui, "检测") {
+                            reprobe_all_mcp = true;
+                        }
+                        if inspector_link_button(ui, "管理") {
+                            goto_mcp_settings = true;
+                        }
+                    });
                 });
             if let Some(err) = &mcp_error {
                 hint(ui, &format!("MCP 配置读取失败：{err}"));
-            } else if mcp_servers.is_empty() {
+            } else if mcp_rows.is_empty() {
                 hint(ui, "还没有可用的 MCP 服务。到「设置 → MCP 服务」配置。");
             } else {
-                ui.column().w_fill().gap(4).children(|ui| {
-                    for (id, global_enabled) in &mcp_servers {
-                        let mut enabled = !disabled_mcps.iter().any(|item| item == id);
-                        ui.row().w_fill().items_center().gap(7).children(|ui| {
-                            ui.icon(IconName::Server).size(13).text_color(t.accent);
-                            ui.text(id).text_size(12.5).w_fill().truncate();
-                            if !*global_enabled {
-                                widgets::tag(ui, "全局已停用", t.muted_foreground);
-                                let mut off = false;
-                                ui.switch(&mut off, "")
+                ui.column().w_fill().gap(8).children(|ui| {
+                    for (id, cfg, enabled, probe) in &mcp_rows {
+                        let mut on = *enabled;
+                        let icon_color = if !*enabled {
+                            t.muted_foreground
+                        } else {
+                            match probe {
+                                Some(McpProbeState::Ready { tools, .. }) if !tools.is_empty() => {
+                                    t.success
+                                }
+                                Some(McpProbeState::Ready { .. })
+                                | Some(McpProbeState::AuthRequired { .. }) => t.warning,
+                                Some(McpProbeState::Failed { .. }) => t.danger,
+                                _ => t.accent,
+                            }
+                        };
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.row().w_fill().items_center().gap(7).children(|ui| {
+                                ui.icon(IconName::Server).size(13).text_color(icon_color);
+                                ui.text(id).text_size(12.5).w_fill().truncate();
+                                if *enabled {
+                                    match probe {
+                                        None | Some(McpProbeState::Probing) => {
+                                            ui.spinner().size(11);
+                                            widgets::tag(ui, "检测中", t.muted_foreground);
+                                        }
+                                        Some(McpProbeState::Ready { tools, .. }) => {
+                                            if tools.is_empty() {
+                                                widgets::tag(ui, "0 工具", t.warning);
+                                            } else {
+                                                widgets::tag(
+                                                    ui,
+                                                    &format!("{} 工具", tools.len()),
+                                                    t.success,
+                                                );
+                                            }
+                                        }
+                                        Some(McpProbeState::AuthRequired { .. }) => {
+                                            widgets::tag(ui, "需授权", t.warning);
+                                        }
+                                        Some(McpProbeState::Authorizing { .. }) => {
+                                            ui.spinner().size(11);
+                                            widgets::tag(ui, "授权中", t.accent);
+                                        }
+                                        Some(McpProbeState::Failed { .. }) => {
+                                            widgets::tag(ui, "未连通", t.danger);
+                                        }
+                                    }
+                                }
+                                if ui
+                                    .switch(&mut on, "")
                                     .aria_label(format!("在本会话启用 {id}"))
-                                    .disabled(true);
-                            } else if ui
-                                .switch(&mut enabled, "")
-                                .aria_label(format!("在本会话启用 {id}"))
-                                .disabled(!has_session)
-                                .changed()
-                            {
-                                toggle_mcp = Some((id.clone(), enabled));
+                                    .changed()
+                                {
+                                    toggle_mcp = Some((id.clone(), on));
+                                }
+                            });
+                            if *enabled {
+                                match probe {
+                                    Some(McpProbeState::Ready { tools, latency_ms }) => {
+                                        if tools.is_empty() {
+                                            ui.container(Style::column().w_fill().pl(20))
+                                                .children(|ui| {
+                                                    ui.text(format!(
+                                                        "已连通（{latency_ms} ms），未返回可用工具"
+                                                    ))
+                                                    .text_size(11.5)
+                                                    .muted();
+                                                });
+                                        } else {
+                                            let expanded = expanded_mcps.contains(id);
+                                            render_mcp_tools_compact(
+                                                ui,
+                                                &t,
+                                                tools,
+                                                *latency_ms,
+                                                expanded,
+                                                || toggle_mcp_expand = Some(id.clone()),
+                                            );
+                                        }
+                                    }
+                                    Some(McpProbeState::AuthRequired {
+                                        error,
+                                        resource_metadata,
+                                        ..
+                                    }) => {
+                                        ui.container(Style::column().w_fill().pl(20).gap(4))
+                                            .children(|ui| {
+                                                ui.text("该服务需要 OAuth 授权登录，点击下方按钮在浏览器完成授权。")
+                                                    .text_size(11.5)
+                                                    .text_color(t.warning)
+                                                    .w_fill();
+                                                ui.text(util::truncate_chars(error, 140))
+                                                    .text_size(11.0)
+                                                    .muted()
+                                                    .w_fill()
+                                                    .selectable();
+                                                ui.row().items_center().gap(8).children(|ui| {
+                                                    if ui
+                                                        .button("授权登录")
+                                                        .icon(IconName::ExternalLink)
+                                                        .primary()
+                                                        .small()
+                                                        .aria_label(format!("授权登录 MCP {id}"))
+                                                        .clicked()
+                                                    {
+                                                        authorize_mcp = Some((
+                                                            id.clone(),
+                                                            cfg.clone(),
+                                                            resource_metadata.clone(),
+                                                        ));
+                                                    }
+                                                    if inspector_link_button(ui, "重试") {
+                                                        reprobe_one_mcp =
+                                                            Some((id.clone(), cfg.clone()));
+                                                    }
+                                                });
+                                            });
+                                    }
+                                    Some(McpProbeState::Authorizing { authorize_url }) => {
+                                        ui.container(Style::column().w_fill().pl(20).gap(4))
+                                            .children(|ui| {
+                                                ui.text("已打开浏览器授权页，请在浏览器中完成登录…")
+                                                    .text_size(11.5)
+                                                    .muted()
+                                                    .w_fill();
+                                                ui.row().items_center().gap(8).children(|ui| {
+                                                    if let Some(url) = authorize_url {
+                                                        if inspector_link_button(ui, "复制链接") {
+                                                            ui.copy_text(url);
+                                                            ui.toast("已复制 OAuth 授权链接");
+                                                        }
+                                                    }
+                                                    if inspector_link_button(ui, "取消") {
+                                                        cancel_auth_mcp =
+                                                            Some((id.clone(), cfg.clone()));
+                                                    }
+                                                });
+                                            });
+                                    }
+                                    Some(McpProbeState::Failed { error, .. }) => {
+                                        ui.container(Style::column().w_fill().pl(20).gap(3))
+                                            .children(|ui| {
+                                                ui.text(util::truncate_chars(error, 160))
+                                                    .text_size(11.5)
+                                                    .text_color(t.danger)
+                                                    .w_fill()
+                                                    .selectable();
+                                                ui.row().items_center().gap(6).children(|ui| {
+                                                    if inspector_link_button(ui, "重试") {
+                                                        reprobe_one_mcp =
+                                                            Some((id.clone(), cfg.clone()));
+                                                    }
+                                                });
+                                            });
+                                    }
+                                    None | Some(McpProbeState::Probing) => {}
+                                }
                             }
                         });
                     }
                 });
-            }
-            if !has_session && !mcp_servers.is_empty() {
-                hint(ui, "发送消息创建会话后可在此按会话禁用 MCP。");
             }
         });
 
@@ -226,6 +398,98 @@ impl OnezApp {
                         });
                     }
                 });
+            }
+        });
+
+        // Per-project code review rules card.
+        ui.container(card_style(&t)).children(|ui| {
+            ui.row()
+                .w_fill()
+                .items_center()
+                .justify_between()
+                .children(|ui| {
+                    ui.row().items_center().gap(6).children(|ui| {
+                        ui.text("代码审查规则").text_size(13.0).font_medium();
+                        ui.text(if review_rules.is_some() {
+                            "已配置"
+                        } else {
+                            "未配置"
+                        })
+                        .text_size(11.0)
+                        .muted();
+                    });
+                    if inspector_link_button(ui, "模板目录") {
+                        open_review_templates_dir = true;
+                    }
+                });
+            if let Some(rules) = &review_rules {
+                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                    ui.icon(IconName::FileText)
+                        .size(13)
+                        .text_color(t.muted_foreground);
+                    ui.text(".1z/review.md")
+                        .text_size(12.5)
+                        .mono()
+                        .w_fill()
+                        .truncate();
+                    if inspector_ghost_button(ui, "编辑") {
+                        open_file = Some(review_rules_path.clone());
+                    }
+                    if inspector_ghost_button(ui, "清除") {
+                        clear_review_rules = true;
+                    }
+                });
+                let preview: String = rules
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                if !preview.is_empty() {
+                    ui.text(util::truncate_chars(&preview, 110))
+                        .text_size(11.5)
+                        .muted()
+                        .line_clamp(2);
+                }
+            } else {
+                hint(
+                    ui,
+                    "未配置项目审查规则。从模板加载到 .1z/review.md 后，review 子智能体将自动遵循。",
+                );
+            }
+            if !review_templates.is_empty() {
+                let template_options: Vec<(String, String)> = review_templates
+                    .iter()
+                    .map(|item| {
+                        let label = if item.is_user {
+                            format!("{} [自定义]", item.title)
+                        } else {
+                            item.title.clone()
+                        };
+                        (item.id.clone(), label)
+                    })
+                    .collect();
+                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                    ui.select(&mut selected_review_template, &template_options)
+                        .w_fill();
+                    let action_label = if review_rules.is_some() {
+                        "覆盖加载"
+                    } else {
+                        "加载模板"
+                    };
+                    if ui.button(action_label).outline().small().clicked() {
+                        apply_review_template = Some(selected_review_template.clone());
+                    }
+                });
+                if let Some(current) = review_templates
+                    .iter()
+                    .find(|item| item.id == selected_review_template)
+                {
+                    if !current.description.is_empty() {
+                        hint(ui, &current.description);
+                    }
+                }
             }
         });
 
@@ -346,7 +610,10 @@ impl OnezApp {
             );
         });
 
-        if let Some(page) = goto {
+        if goto_mcp_settings {
+            self.settings_section = SettingsSection::Mcp;
+            self.navigate(Page::Settings);
+        } else if let Some(page) = goto {
             self.navigate(page);
         }
         if let Some(text) = draft {
@@ -360,8 +627,48 @@ impl OnezApp {
         if let Some((id, enabled)) = toggle_mcp {
             self.set_session_mcp_enabled(&id, enabled);
         }
+        if let Some(id) = toggle_mcp_expand {
+            if !self.mcp_expanded.remove(&id) {
+                self.mcp_expanded.insert(id);
+            }
+        }
+        if reprobe_all_mcp {
+            let enabled: Vec<(String, McpServerConfig)> = mcp_rows
+                .into_iter()
+                .filter_map(|(id, cfg, enabled, _)| enabled.then_some((id, cfg)))
+                .collect();
+            self.probe_mcp_servers(enabled, true);
+        }
+        if let Some((id, cfg)) = reprobe_one_mcp {
+            self.probe_mcp_servers(vec![(id, cfg)], true);
+        }
+        if let Some((id, cfg, resource_metadata)) = authorize_mcp {
+            self.start_mcp_oauth(&id, cfg, resource_metadata);
+        }
+        if let Some((id, cfg)) = cancel_auth_mcp {
+            self.cancel_mcp_oauth(&id, cfg);
+        }
+        self.selected_review_template = selected_review_template;
+        if let Some(template_id) = apply_review_template {
+            if let Err(err) = self.apply_review_rule_template(&template_id) {
+                self.pending_toast = Some(format!("无法加载审查模板：{err}"));
+            }
+        }
+        if clear_review_rules {
+            if let Err(err) = self.clear_review_rules() {
+                self.pending_toast = Some(format!("无法清除审查规则：{err}"));
+            }
+        }
+        if open_review_templates_dir {
+            let dir = self.paths.user_review_templates_dir();
+            if let Err(err) = std::fs::create_dir_all(&dir) {
+                self.pending_toast = Some(format!("无法创建模板目录：{err}"));
+            } else if let Err(err) = open_path_with_editor(&self.config.editor_command, &dir) {
+                self.pending_toast = Some(format!("无法打开模板目录：{err}"));
+            }
+        }
         if let Some(path) = open_file {
-            if let Err(err) = open_with_system(&path.to_string_lossy()) {
+            if let Err(err) = open_path_with_editor(&self.config.editor_command, &path) {
                 self.pending_toast = Some(format!("无法打开文件：{err}"));
             }
         }
@@ -372,6 +679,95 @@ impl OnezApp {
             self.prompt_sections_expanded = expanded_sections;
         }
     }
+}
+
+fn render_mcp_tools_compact(
+    ui: &mut Ui,
+    t: &Theme,
+    tools: &[McpToolSummary],
+    latency_ms: u64,
+    expanded: bool,
+    mut on_toggle: impl FnMut(),
+) {
+    const PREVIEW_LIMIT: usize = 6;
+    ui.container(Style::column().w_fill().pl(20).gap(4))
+        .children(|ui| {
+            if !expanded {
+                ui.flow().w_fill().gap(4).children(|ui| {
+                    for tool in tools.iter().take(PREVIEW_LIMIT) {
+                        let (_, chip) = ui
+                            .container(
+                                Style::row()
+                                    .px(6)
+                                    .py(2)
+                                    .rounded(5)
+                                    .bg(t.muted)
+                                    .items_center(),
+                            )
+                            .children_with_response(|ui| {
+                                ui.text(&tool.name)
+                                    .mono()
+                                    .text_size(11.0)
+                                    .text_color(t.foreground);
+                            });
+                        let tip = if tool.description.is_empty() {
+                            tool.full_name.clone()
+                        } else {
+                            format!("{}\n{}", tool.full_name, tool.description)
+                        };
+                        ui.tooltip(&chip, tip);
+                    }
+                });
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    let toggle_label = if tools.len() > PREVIEW_LIMIT {
+                        format!("展开全部（+{}）", tools.len() - PREVIEW_LIMIT)
+                    } else {
+                        "查看说明".to_string()
+                    };
+                    if inspector_link_button(ui, &toggle_label) {
+                        on_toggle();
+                    }
+                    ui.text(format!("{latency_ms} ms")).text_size(11.0).muted();
+                });
+            } else {
+                ui.container(
+                    Style::column()
+                        .w_fill()
+                        .gap(5)
+                        .bg(t.muted)
+                        .rounded(7)
+                        .px(8)
+                        .py(6),
+                )
+                .children(|ui| {
+                    for tool in tools {
+                        ui.column().w_fill().gap(1).children(|ui| {
+                            ui.text(&tool.name)
+                                .mono()
+                                .text_size(11.5)
+                                .font_medium()
+                                .text_color(t.foreground)
+                                .selectable();
+                            if !tool.description.is_empty() {
+                                ui.text(&tool.description)
+                                    .text_size(11.0)
+                                    .muted()
+                                    .line_clamp(2)
+                                    .w_fill();
+                            }
+                        });
+                    }
+                });
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    if inspector_link_button(ui, "收起") {
+                        on_toggle();
+                    }
+                    ui.text(format!("共 {} 个工具 · {latency_ms} ms", tools.len()))
+                        .text_size(11.0)
+                        .muted();
+                });
+            }
+        });
 }
 
 fn prompt_section_row(

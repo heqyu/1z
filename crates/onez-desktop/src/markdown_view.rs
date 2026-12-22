@@ -3,7 +3,7 @@
 //! Typography follows modern agent IDEs (CodeBuddy / Cursor): comfortable line height, modest
 //! heading steps, rounded inline-code chips, soft tables, and generous spacing around headings.
 
-use cpui::{Align, FontWeight, IconName, RichTextUi, Sizing, Style, Theme, Ui};
+use cpui::{Align, FontWeight, IconName, RichTextUi, Scrollbar, Sizing, Style, Theme, Ui};
 use onez_core::markdown::{parse_blocks, parse_inline, Block, Inline, TableAlign};
 
 use crate::theme;
@@ -251,10 +251,13 @@ fn table_cell(
         t.secondary_foreground
     };
     ui.container(
+        // Use a row so `overflow_hidden()` clips along X (width is fixed by `Percent`) while
+        // keeping Y content-sized for wrapped multi-line cell text.
         Style::row()
             .w(Sizing::Percent(fraction))
             .px(10)
-            .py(6),
+            .py(6)
+            .overflow_hidden(),
     )
     .children(|ui| {
         let spans = parse_inline(text);
@@ -316,18 +319,26 @@ fn code_block(ui: &mut Ui, lang: &str, code: &str, t: &Theme) {
             });
         ui.container(Style::default().w_fill().h(1).bg(t.border))
             .children(|_| {});
-        ui.column().w_fill().px(13).py(10).children(|ui| {
-            for line in code.lines() {
-                if line.trim().is_empty() {
-                    ui.text(" ").mono().text_size(12.5).line_height(21.0);
-                } else {
-                    ui.text(line)
-                        .mono()
-                        .text_size(12.5)
-                        .line_height(21.0)
-                        .selectable();
-                }
-            }
-        });
+        ui.scroll()
+            .flex_row()
+            .w_fill()
+            .px(13)
+            .py(10)
+            .scrollbar(Scrollbar::Auto)
+            .children(|ui| {
+                ui.column().children(|ui| {
+                    for line in code.lines() {
+                        if line.trim().is_empty() {
+                            ui.text(" ").mono().text_size(12.5).line_height(21.0);
+                        } else {
+                            ui.text(line)
+                                .mono()
+                                .text_size(12.5)
+                                .line_height(21.0)
+                                .selectable();
+                        }
+                    }
+                });
+            });
     });
 }

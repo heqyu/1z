@@ -1,5 +1,6 @@
 //! Loopback IPC client shared by the desktop UI and CLI.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
@@ -242,7 +243,7 @@ impl DaemonClient {
         workspace: &Path,
         text: String,
         images: Vec<ImageContent>,
-        disabled_mcps: Vec<String>,
+        mcp_overrides: BTreeMap<String, bool>,
         disabled_skills: Vec<String>,
     ) -> Result<(), String> {
         self.start_run_rewind(
@@ -250,7 +251,7 @@ impl DaemonClient {
             workspace,
             text,
             images,
-            disabled_mcps,
+            mcp_overrides,
             disabled_skills,
             None,
             SessionModelConfig::default(),
@@ -263,7 +264,7 @@ impl DaemonClient {
         workspace: &Path,
         text: String,
         images: Vec<ImageContent>,
-        disabled_mcps: Vec<String>,
+        mcp_overrides: BTreeMap<String, bool>,
         disabled_skills: Vec<String>,
         rewind_to: Option<usize>,
         model_config: SessionModelConfig,
@@ -273,7 +274,7 @@ impl DaemonClient {
             workspace,
             text,
             images,
-            disabled_mcps,
+            mcp_overrides,
             disabled_skills,
             rewind_to,
             model_config,
@@ -289,7 +290,7 @@ impl DaemonClient {
         workspace: &Path,
         text: String,
         images: Vec<ImageContent>,
-        disabled_mcps: Vec<String>,
+        mcp_overrides: BTreeMap<String, bool>,
         disabled_skills: Vec<String>,
         rewind_to: Option<usize>,
         model_config: SessionModelConfig,
@@ -300,7 +301,7 @@ impl DaemonClient {
             workspace: workspace.to_path_buf(),
             text,
             images,
-            disabled_mcps,
+            mcp_overrides,
             disabled_skills,
             rewind_to,
             model_config,
@@ -308,68 +309,8 @@ impl DaemonClient {
         })
     }
 
-    pub fn queue_message(&self, session_id: &str, text: String) -> Result<(), String> {
-        self.expect_ok(Request::QueueMessage {
-            session_id: session_id.to_string(),
-            text,
-        })
-    }
-
-    pub fn cancel_queued(&self, session_id: &str, index: usize) -> Result<(), String> {
-        self.expect_ok(Request::CancelQueued {
-            session_id: session_id.to_string(),
-            index,
-        })
-    }
-
-    pub fn steer_queued(&self, session_id: &str, index: usize) -> Result<(), String> {
-        self.expect_ok(Request::SteerQueued {
-            session_id: session_id.to_string(),
-            index,
-        })
-    }
-
-    pub fn interrupt_queued(&self, session_id: &str, index: usize) -> Result<(), String> {
-        self.expect_ok(Request::InterruptQueued {
-            session_id: session_id.to_string(),
-            index,
-        })
-    }
-
-    pub fn begin_edit_queued(
-        &self,
-        session_id: &str,
-        index: usize,
-        expected: &str,
-    ) -> Result<(), String> {
-        self.expect_ok(Request::BeginEditQueued {
-            session_id: session_id.to_string(),
-            index,
-            expected: expected.to_string(),
-        })
-    }
-
-    pub fn commit_edit_queued(
-        &self,
-        session_id: &str,
-        index: usize,
-        text: String,
-    ) -> Result<(), String> {
-        self.expect_ok(Request::CommitEditQueued {
-            session_id: session_id.to_string(),
-            index,
-            text,
-        })
-    }
-
-    pub fn cancel_edit_queued(&self, session_id: &str) -> Result<(), String> {
-        self.expect_ok(Request::CancelEditQueued {
-            session_id: session_id.to_string(),
-        })
-    }
-
-    pub fn interrupt_and_send(&self, session_id: &str, text: String) -> Result<(), String> {
-        self.expect_ok(Request::InterruptAndSend {
+    pub fn steer_message(&self, session_id: &str, text: String) -> Result<(), String> {
+        self.expect_ok(Request::SteerMessage {
             session_id: session_id.to_string(),
             text,
         })
@@ -388,11 +329,11 @@ impl DaemonClient {
     pub fn set_session_mcp(
         &self,
         session_id: &str,
-        disabled_mcps: Vec<String>,
+        mcp_overrides: BTreeMap<String, bool>,
     ) -> Result<Session, String> {
         match self.request(Request::SetSessionMcp {
             session_id: session_id.to_string(),
-            disabled_mcps,
+            mcp_overrides,
         })? {
             Response::SessionUpdated { session } => Ok(session),
             other => Err(format!("后台服务返回了意外结果：{other:?}")),

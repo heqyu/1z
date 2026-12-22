@@ -87,13 +87,26 @@ impl OnezApp {
             let tool = summary.tool_ms.unwrap_or(0);
             let other = summary.total_ms.saturating_sub(model).saturating_sub(tool);
             let segments = [
-                (model as f64 / total as f64, t.success, "模型", model),
-                (tool as f64 / total as f64, t.warning, "工具", tool),
+                (
+                    model as f64 / total as f64,
+                    t.success,
+                    "模型",
+                    model,
+                    "模型请求与流式生成耗时",
+                ),
+                (
+                    tool as f64 / total as f64,
+                    t.warning,
+                    "工具",
+                    tool,
+                    "本地工具与 MCP 执行耗时",
+                ),
                 (
                     other as f64 / total as f64,
                     t.muted_foreground,
                     "其他",
                     other,
+                    "非模型/工具耗时：上下文组装、工作区快照、落盘、重试退避及轮次切换间隙；未记录轨迹的旧会话也会归入此处",
                 ),
             ];
             segmented_bar(
@@ -101,18 +114,21 @@ impl OnezApp {
                 7.0,
                 &segments
                     .iter()
-                    .map(|(fraction, color, _, _)| (*fraction, *color))
+                    .map(|(fraction, color, _, _, _)| (*fraction, *color))
                     .collect::<Vec<_>>(),
             );
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                for (_, color, label, value) in &segments {
-                    ui.row().gap(4).items_center().children(|ui| {
-                        dot(ui, *color);
-                        ui.text(*label).text_size(11.0).muted();
-                        ui.text(trace::format_elapsed_ms(*value))
-                            .text_size(11.0)
-                            .muted();
-                    });
+            ui.flow().w_fill().gap(10).children(|ui| {
+                for (_, color, label, value, tip) in &segments {
+                    let (_, item) = ui
+                        .container(Style::row().gap(4).items_center())
+                        .children_with_response(|ui| {
+                            dot(ui, *color);
+                            ui.text(*label).text_size(11.0).muted();
+                            ui.text(trace::format_elapsed_ms(*value))
+                                .text_size(11.0)
+                                .muted();
+                        });
+                    ui.tooltip(&item, *tip);
                 }
             });
             hairline(ui, &t);

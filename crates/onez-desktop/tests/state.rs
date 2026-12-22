@@ -596,3 +596,88 @@ fn subagent_tool_labels_icons_and_summaries() {
         format!("[探索] {}…", "p".repeat(56))
     );
 }
+
+#[test]
+fn review_subagent_model_and_thinking_persist_and_reset_cleanly() {
+    let f = fixture("review-model");
+    let mut app = OnezApp::new(f.paths.clone());
+
+    // Configure two models with different thinking levels.
+    let form = ProviderForm {
+        id: "review-gw".into(),
+        name: "Review GW".into(),
+        api: "openai-completions".into(),
+        base_url: "https://example.invalid/v1".into(),
+        api_key: "sk-test".into(),
+        models: vec![
+            ProviderModelForm {
+                id: "reviewer-max".into(),
+                context_window: "256K".into(),
+                thinking_levels: "off,high,max".into(),
+                supports_images: false,
+            },
+            ProviderModelForm {
+                id: "reviewer-plain".into(),
+                context_window: "128K".into(),
+                thinking_levels: String::new(),
+                supports_images: false,
+            },
+        ],
+    };
+    app.config.upsert_provider(&form).unwrap();
+    app.save_config();
+    app.reload_catalog();
+
+    assert!(app.review_subagent_model_info().is_none());
+
+    app.set_review_subagent_model(Some("review-gw/reviewer-max".into()));
+    app.set_review_subagent_thinking(Some(onez_core::ThinkingLevel::Max));
+    assert_eq!(
+        app.review_subagent_model_info().unwrap().key(),
+        "review-gw/reviewer-max"
+    );
+    let saved = AppConfig::load_or_default(&f.paths);
+    assert_eq!(
+        saved.subagent.review.model.as_deref(),
+        Some("review-gw/reviewer-max")
+    );
+    assert_eq!(saved.subagent.review.thinking_level.as_deref(), Some("max"));
+
+    // Switching to a model that does not support `max` clears the stale thinking level.
+    app.set_review_subagent_model(Some("review-gw/reviewer-plain".into()));
+    assert_eq!(app.config.subagent.review.thinking_level, None);
+
+    // Clearing back to "follow current session model" removes the override completely.
+    app.set_review_subagent_model(None);
+    let cleared = AppConfig::load_or_default(&f.paths);
+    assert!(cleared.subagent.is_empty());
+    let _ = fs::remove_dir_all(f.root);
+}
+
+#[test]
+fn review_rule_templates_apply_and_clear_per_workspace() {
+    let f = fixture("review-rules");
+    let mut app = OnezApp::new(f.paths.clone());
+
+    assert!(onez_core::subagent::load_project_review_rules(&app.workspace).is_none());
+    let written = app.apply_review_rule_template("game-lua").unwrap();
+    assert_eq!(written, AppPaths::project_review_rules_file(&app.workspace));
+    let rules = onez_core::subagent::load_project_review_rules(&app.workspace).unwrap();
+    assert!(rules.contains("游戏客户端 Lua"));
+
+    // Custom user template placed in ~/.1z/subagents/review-templates/ can also be loaded.
+    let user_dir = f.paths.user_review_templates_dir();
+    fs::create_dir_all(&user_dir).unwrap();
+    fs::write(
+        user_dir.join("team-custom.md"),
+        "# 团队自定义审查\n\n必须核对热更兼容。\n",
+    )
+    .unwrap();
+    app.apply_review_rule_template("team-custom").unwrap();
+    let updated = onez_core::subagent::load_project_review_rules(&app.workspace).unwrap();
+    assert!(updated.contains("团队自定义审查"));
+
+    app.clear_review_rules().unwrap();
+    assert!(onez_core::subagent::load_project_review_rules(&app.workspace).is_none());
+    let _ = fs::remove_dir_all(f.root);
+}

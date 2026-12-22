@@ -122,6 +122,92 @@ impl OnezApp {
                 );
             }
         });
+        settings_card(ui, &t, "代码审查子智能体", |ui| {
+            let saved_model = self
+                .config
+                .subagent
+                .review
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            let matched_info = self.review_subagent_model_info();
+            let current_review = matched_info
+                .as_ref()
+                .map(|info| info.key())
+                .or_else(|| saved_model.clone());
+            let mut review_options: Vec<(Option<String>, String)> = Vec::with_capacity(catalog.len() + 2);
+            review_options.push((None, "跟随当前会话模型".to_string()));
+            for model in &catalog {
+                let label = if model.ready {
+                    format!("{} · {}", model.provider, model.id)
+                } else {
+                    format!("{} · {}（未配置凭证）", model.provider, model.id)
+                };
+                review_options.push((Some(model.key()), label));
+            }
+            if matched_info.is_none() {
+                if let Some(stale) = &saved_model {
+                    review_options.push((
+                        Some(stale.clone()),
+                        format!("{stale}（未在服务商中找到，运行时将回退当前会话模型）"),
+                    ));
+                }
+            }
+            setting_row(
+                ui,
+                &t,
+                "Review 默认模型",
+                "仅用于 kind: \"review\" 只读代码审查；未指定或不可用时自动回退到当前会话模型",
+                |ui| {
+                    let mut selected = current_review.clone();
+                    if ui.combobox(&mut selected, &review_options).w(300).changed() {
+                        self.set_review_subagent_model(selected);
+                    }
+                },
+            );
+            if let Some(info) = self.review_subagent_model_info() {
+                if !info.ready {
+                    ui.text("该模型所属服务商尚未配置凭证，触发 review 时将自动回退到当前会话模型。")
+                        .text_size(11.5)
+                        .muted();
+                }
+                setting_row(
+                    ui,
+                    &t,
+                    "Review 思考强度",
+                    "仅覆盖代码审查子智能体；留默认时沿用该模型的思考设置",
+                    |ui| {
+                        if !info.supports_thinking() {
+                            ui.text("该模型不支持思考").text_sm().muted();
+                        } else {
+                            let mut options: Vec<(Option<ThinkingLevel>, String)> =
+                                Vec::with_capacity(info.thinking_levels.len() + 1);
+                            options.push((None, "跟随模型默认".to_string()));
+                            for level in &info.thinking_levels {
+                                options.push((Some(*level), thinking_level_label(*level)));
+                            }
+                            let mut chosen = self
+                                .config
+                                .subagent
+                                .review
+                                .thinking_level
+                                .as_deref()
+                                .and_then(onez_core::config::parse_thinking_level)
+                                .filter(|level| info.thinking_levels.contains(level));
+                            if ui.select(&mut chosen, &options).w(180).changed() {
+                                self.set_review_subagent_thinking(chosen);
+                            }
+                        }
+                    },
+                );
+            } else if saved_model.is_some() {
+                ui.text("当前配置的 review 模型未在已配置服务商中找到，触发 review 时将自动回退到当前会话模型。")
+                    .text_size(11.5)
+                    .muted();
+            }
+        });
     }
 
     pub(super) fn settings_providers(&mut self, ui: &mut Ui) {

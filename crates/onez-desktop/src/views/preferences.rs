@@ -36,12 +36,37 @@ impl OnezApp {
                 self.save_config();
             }
             widgets::hairline(ui);
+            let mut reset_editor = false;
+            setting_row_with_reset(
+                ui,
+                &t,
+                "外部编辑器",
+                "用于打开文件与工作区目录；支持 {path} / {file} / {dir} 占位符，留空用系统默认程序",
+                !self.config.editor_command.is_empty(),
+                |ui| {
+                    let resp = ui
+                        .text_input(&mut self.config.editor_command)
+                        .aria_label("外部编辑器")
+                        .placeholder(r"E:\aigc\Winc\target\release\winc.exe")
+                        .w(300)
+                        .response();
+                    if resp.changed() || resp.lost_focus() {
+                        self.save_config();
+                    }
+                },
+                || reset_editor = true,
+            );
+            if reset_editor {
+                self.config.editor_command.clear();
+                self.save_config();
+            }
+            widgets::hairline(ui);
             let mut reset_diff = false;
             setting_row_with_reset(
                 ui,
                 &t,
                 "Diff 打开程序",
-                "用于打开 Diff 与配置文件；支持 {old} / {new} / {diff} / {file} 占位符（也可直接写 old.txt / new.txt）；留空用系统默认程序",
+                "用于打开外部 Diff；支持 {old} / {new} / {diff} 占位符（也可直接写 old.txt / new.txt）；留空用系统默认程序",
                 !self.config.diff_command.is_empty(),
                 |ui| {
                     let resp = ui

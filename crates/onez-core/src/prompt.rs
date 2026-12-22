@@ -472,6 +472,9 @@ mod tests {
         assert!(prompt.contains("native tool calls"));
         assert!(prompt.contains("do not paste a diff"));
         assert!(prompt.contains("Changes/diff panel"));
+        assert!(prompt.contains("## Live progress and final reply"));
+        assert!(prompt.contains("between tool calls share key progress"));
+        assert!(prompt.contains("folded away"));
         assert!(prompt.contains("A persistent memory system is available"));
         assert!(prompt.contains("<user_memory_index>"));
         assert!(prompt.contains("<project_memory_index>"));
@@ -764,6 +767,8 @@ mod tests {
         );
         assert!(prompt.contains("working in programmatic tool mode"));
         assert!(prompt.contains("You have exactly one tool: a shell"));
+        assert!(prompt.contains("## Live progress and final reply"));
+        assert!(prompt.contains("between tool calls share key progress"));
         assert!(prompt.contains("stored as Markdown files on disk"));
         assert!(prompt.contains(&format!(
             "- User memory directory: {}",

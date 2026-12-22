@@ -328,6 +328,66 @@ fn subagent_review_has_no_web_search() {
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
 
+#[test]
+fn subagent_review_injects_project_review_rules_while_explore_does_not() {
+    let (paths, workspace) = temp_workspace("subagent-project-review-rules");
+    let rules_path = AppPaths::project_review_rules_file(&workspace);
+    std::fs::create_dir_all(rules_path.parent().unwrap()).unwrap();
+    std::fs::write(&rules_path, "# 定制规则\n- 禁止在 Tick 中新建临时 table\n").unwrap();
+
+    let seen_prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let capture_prompt = || {
+        let seen_prompts = seen_prompts.clone();
+        move |ctx: &rpi_ai::types::Context| {
+            if let Ok(mut slot) = seen_prompts.lock() {
+                slot.push(ctx.system_prompt.clone().unwrap_or_default());
+            }
+            faux_assistant_message("OK", StopReason::Stop)
+        }
+    };
+    let script = FauxScript::new();
+    script.set_responses(vec![
+        FauxStep::tool_call(
+            "subagent",
+            serde_json::json!({
+                "description": "按项目规则审查",
+                "prompt": "review changes",
+                "kind": "review"
+            }),
+        ),
+        FauxStep::factory(capture_prompt()),
+        FauxStep::tool_call(
+            "subagent",
+            serde_json::json!({
+                "description": "探索目录结构",
+                "prompt": "explore workspace",
+                "kind": "explore"
+            }),
+        ),
+        FauxStep::factory(capture_prompt()),
+        FauxStep::text("ALL DONE"),
+    ]);
+    let binding = faux_binding(script);
+    let (service, rx) = service_with(&paths, binding);
+    start(&service, &workspace, "s-subagent-rules", "check both", Vec::new());
+    let _events = wait_finished(&rx, Duration::from_secs(15), |_| {});
+    let prompts = seen_prompts.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[0].contains("## Project Review Rules")
+            && prompts[0].contains("禁止在 Tick 中新建临时 table"),
+        "review prompt missing project rules: {}",
+        prompts[0]
+    );
+    assert!(
+        !prompts[1].contains("## Project Review Rules")
+            && !prompts[1].contains("禁止在 Tick 中新建临时 table"),
+        "explore prompt should not include project review rules: {}",
+        prompts[1]
+    );
+    let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
+}
+
 fn parallel_child_step(ctx: &rpi_ai::types::Context) -> AssistantMessage {
     let prompt = ctx
         .messages

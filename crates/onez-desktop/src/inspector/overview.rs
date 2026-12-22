@@ -49,26 +49,18 @@ impl OnezApp {
         let memory_count =
             self.context.memory.user_files.len() + self.context.memory.project_files.len();
         let instructions_count = self.context.context_files.len();
-        let disabled_mcps = self
+        let mcp_overrides = self
             .session
             .as_ref()
-            .map(|session| session.disabled_mcps.clone())
+            .map(|session| session.mcp_overrides.clone())
             .unwrap_or_default();
         let mcp_config = onez_core::mcp::load_codebuddy_config(&self.paths);
-        let mcp_servers: Vec<(String, bool)> = mcp_config
+        let mcp_total = mcp_config
             .servers
-            .iter()
-            .filter(|(_, cfg)| {
-                cfg.unsupported_reason.is_none()
-                    && cfg.builtin_replacement.is_none()
-                    && (!cfg.command.trim().is_empty() || !cfg.url.trim().is_empty())
-            })
-            .map(|(id, cfg)| (id.clone(), cfg.enabled))
-            .collect();
-        let mcp_enabled = mcp_servers
-            .iter()
-            .filter(|(id, global)| *global && !disabled_mcps.iter().any(|item| item == id))
+            .values()
+            .filter(|cfg| cfg.is_supported())
             .count();
+        let mcp_enabled = mcp_config.active_servers(&mcp_overrides).len();
 
         let mut action: Option<OverviewAction> = None;
 
@@ -334,21 +326,50 @@ impl OnezApp {
                     }
                 });
             if let Some(summary) = &summary {
+                let active_run = self.session.as_ref().and_then(|s| self.runs.get(&s.id));
+                let now_ms = util::now_ms();
                 let total = summary.total_ms.max(1);
-                let model = summary.model_ms.unwrap_or(0);
-                let tool = summary.tool_ms.unwrap_or(0);
+                let live_model = active_run
+                    .map(|run| run.live_model_elapsed_ms(now_ms))
+                    .unwrap_or(0);
+                let live_tool = active_run
+                    .map(|run| run.live_tool_elapsed_ms(now_ms))
+                    .unwrap_or(0);
+                let model = summary
+                    .model_ms
+                    .unwrap_or(0)
+                    .saturating_add(live_model)
+                    .min(summary.total_ms);
+                let tool = summary
+                    .tool_ms
+                    .unwrap_or(0)
+                    .saturating_add(live_tool)
+                    .min(summary.total_ms.saturating_sub(model));
                 let other = summary.total_ms.saturating_sub(model).saturating_sub(tool);
                 ui.text(trace::format_elapsed_ms(summary.total_ms))
                     .text_size(22.0)
                     .font_semibold();
                 let segments = [
-                    (model as f64 / total as f64, t.success, "模型", model),
-                    (tool as f64 / total as f64, t.warning, "工具", tool),
+                    (
+                        model as f64 / total as f64,
+                        t.success,
+                        "模型",
+                        model,
+                        "模型请求与流式生成耗时",
+                    ),
+                    (
+                        tool as f64 / total as f64,
+                        t.warning,
+                        "工具",
+                        tool,
+                        "本地工具与 MCP 执行耗时",
+                    ),
                     (
                         other as f64 / total as f64,
                         t.muted_foreground,
-                        "其他",
+                        "调度/等待",
                         other,
+                        "非模型/工具耗时：上下文组装、工作区快照、落盘、重试退避及轮次切换间隙；未记录轨迹的旧会话也会归入此处",
                     ),
                 ];
                 segmented_bar(
@@ -356,52 +377,120 @@ impl OnezApp {
                     7.0,
                     &segments
                         .iter()
-                        .map(|(fraction, color, _, _)| (*fraction, *color))
+                        .map(|(fraction, color, _, _, _)| (*fraction, *color))
                         .collect::<Vec<_>>(),
                 );
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    for (_, color, label, value) in &segments {
-                        ui.row().gap(4).items_center().children(|ui| {
-                            dot(ui, *color);
-                            ui.text(*label).text_size(11.0).muted();
-                            ui.text(trace::format_elapsed_ms(*value))
-                                .text_size(11.0)
-                                .muted();
-                        });
+                ui.flow().w_fill().gap(10).children(|ui| {
+                    for (_, color, label, value, tip) in &segments {
+                        let (_, item) = ui
+                            .container(Style::row().gap(4).items_center())
+                            .children_with_response(|ui| {
+                                dot(ui, *color);
+                                ui.text(*label).text_size(11.0).muted();
+                                ui.text(trace::format_elapsed_ms(*value))
+                                    .text_size(11.0)
+                                    .muted();
+                            });
+                        ui.tooltip(&item, *tip);
                     }
                 });
                 hairline(ui, &t);
-                ui.row().w_fill().gap(8).items_start().children(|ui| {
-                    stat_block(ui, "工具调用", &summary.tool_calls.to_string(), None);
-                    stat_block(
-                        ui,
-                        "失败",
-                        &summary.tool_failures.to_string(),
-                        (summary.tool_failures > 0).then_some(t.danger),
+                // Row 1: merged tool calls (succeeded / failed) + merged input / output tokens.
+                let tool_succeeded = summary.tool_calls.saturating_sub(summary.tool_failures);
+                ui.row().w_fill().gap(12).items_start().children(|ui| {
+                    let (_, tools_box) = ui
+                        .container(Style::column().w_fill().gap(2))
+                        .children_with_response(|ui| {
+                            ui.text("工具调用").text_size(11.0).muted();
+                            if summary.tool_calls == 0 {
+                                ui.text("0").text_size(14.0).font_semibold();
+                            } else {
+                                ui.row().gap(4).items_center().children(|ui| {
+                                    ui.text(format!("{tool_succeeded} 成功"))
+                                        .text_size(13.0)
+                                        .font_semibold()
+                                        .text_color(t.success)
+                                        .truncate();
+                                    ui.text("/").text_size(12.0).muted();
+                                    ui.text(format!("{} 失败", summary.tool_failures))
+                                        .text_size(13.0)
+                                        .font_semibold()
+                                        .text_color(if summary.tool_failures > 0 {
+                                            t.danger
+                                        } else {
+                                            t.muted_foreground
+                                        })
+                                        .truncate();
+                                });
+                            }
+                        });
+                    ui.tooltip(
+                        &tools_box,
+                        format!(
+                            "共 {} 次工具调用：{} 次成功，{} 次失败",
+                            summary.tool_calls, tool_succeeded, summary.tool_failures
+                        ),
                     );
-                    stat_block(
-                        ui,
-                        "输出速率",
-                        &summary
-                            .avg_output_tps
-                            .map(trace::format_output_tps)
-                            .unwrap_or_else(|| "—".into()),
-                        None,
+
+                    let (_, tokens_box) = ui
+                        .container(Style::column().w_fill().gap(2))
+                        .children_with_response(|ui| {
+                            ui.text("输入 / 输出").text_size(11.0).muted();
+                            ui.text(format!(
+                                "{} / {}",
+                                util::format_token_count(summary.input_tokens),
+                                util::format_token_count(summary.output_tokens)
+                            ))
+                            .text_size(13.0)
+                            .font_semibold()
+                            .truncate();
+                        });
+                    ui.tooltip(
+                        &tokens_box,
+                        format!(
+                            "累计输入 {} tokens · 累计输出 {} tokens",
+                            summary.input_tokens, summary.output_tokens
+                        ),
                     );
                 });
-                ui.row().w_fill().gap(8).items_start().children(|ui| {
-                    stat_block(
-                        ui,
-                        "输入",
-                        &util::format_token_count(summary.input_tokens),
-                        None,
-                    );
-                    stat_block(
-                        ui,
-                        "输出",
-                        &util::format_token_count(summary.output_tokens),
-                        None,
-                    );
+                // Row 2: live streaming output rate + session average output rate.
+                let live_tps = active_run.and_then(|run| run.live_output_tps);
+                ui.row().w_fill().gap(12).items_start().children(|ui| {
+                    let (_, live_box) = ui
+                        .container(Style::column().w_fill().gap(2))
+                        .children_with_response(|ui| {
+                            ui.text("实时速率").text_size(11.0).muted();
+                            ui.text(
+                                live_tps
+                                    .map(trace::format_output_tps)
+                                    .unwrap_or_else(|| "—".into()),
+                            )
+                            .text_size(13.0)
+                            .font_semibold()
+                            .text_color(if live_tps.is_some() {
+                                t.accent
+                            } else {
+                                t.foreground
+                            })
+                            .truncate();
+                        });
+                    ui.tooltip(&live_box, "当前模型流式回复的实时输出速率（近 2.5 秒窗口）");
+
+                    let (_, avg_box) = ui
+                        .container(Style::column().w_fill().gap(2))
+                        .children_with_response(|ui| {
+                            ui.text("输出速率").text_size(11.0).muted();
+                            ui.text(
+                                summary
+                                    .avg_output_tps
+                                    .map(trace::format_output_tps)
+                                    .unwrap_or_else(|| "—".into()),
+                            )
+                            .text_size(13.0)
+                            .font_semibold()
+                            .truncate();
+                        });
+                    ui.tooltip(&avg_box, "本次会话主模型的平均输出速率");
                 });
             } else {
                 hint(ui, "开始一个任务后，这里会显示耗时与 Token 统计。");
@@ -478,7 +567,7 @@ impl OnezApp {
                 stat_block(
                     ui,
                     "MCP 服务",
-                    &format!("{mcp_enabled} / {}", mcp_servers.len()),
+                    &format!("{mcp_enabled} / {mcp_total}"),
                     None,
                 );
                 stat_block(ui, "记忆", &memory_count.to_string(), None);

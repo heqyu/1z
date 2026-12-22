@@ -50,7 +50,7 @@ fn start(
             images: Vec::new(),
             config: AppConfig::default(),
             model_config: SessionModelConfig::default(),
-            disabled_mcps: Vec::new(),
+            mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode: Default::default(),
             mode_state: Default::default(),
@@ -213,7 +213,7 @@ fn session_model_config_overrides_global_config_for_the_run() {
             images: Vec::new(),
             config: global.clone(),
             model_config: model_config.clone(),
-            disabled_mcps: Vec::new(),
+            mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode: Default::default(),
             mode_state: Default::default(),
@@ -239,13 +239,13 @@ fn session_model_config_overrides_global_config_for_the_run() {
 }
 
 #[test]
-fn model_and_thinking_changes_apply_from_the_next_turn() {
+fn model_and_thinking_changes_apply_from_the_next_run() {
     let (paths, workspace) = temp_workspace("switch");
-    let long = "streaming words ".repeat(12);
     let first = faux_binding(
         FauxScript::new()
             .with_tokens_per_second(80.0)
-            .with_text(long),
+            .with_text("streaming words ".repeat(8))
+            .with_text("FIRST MODEL STEER REPLY"),
     );
     let second = faux_binding(FauxScript::new().with_text("SECOND MODEL REPLY"));
     let (tx, rx) = channel();
@@ -272,14 +272,14 @@ fn model_and_thinking_changes_apply_from_the_next_turn() {
             images: Vec::new(),
             config: AppConfig::default(),
             model_config: SessionModelConfig::default(),
-            disabled_mcps: Vec::new(),
+            mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode: Default::default(),
             mode_state: Default::default(),
         })
         .unwrap();
 
-    let mut switched = false;
+    let mut steered = false;
     let events = wait_finished(&rx, Duration::from_secs(15), |event| {
         let is_update = matches!(
             event,
@@ -288,24 +288,20 @@ fn model_and_thinking_changes_apply_from_the_next_turn() {
                 ..
             }
         );
-        if is_update && !switched {
+        if is_update && !steered {
             service
-                .queue_message("s-switch", "second prompt".into())
+                .steer_message("s-switch", "steered follow-up".into())
                 .unwrap();
             let config = AppConfig {
                 default_model: Some("switched-model".into()),
                 ..AppConfig::default()
             };
             service.update_config(config);
-            switched = true;
+            steered = true;
         }
     });
-    assert!(switched, "test never observed a streaming update");
-    assert_eq!(
-        turn_texts(&events),
-        vec!["first prompt".to_string(), "second prompt".to_string()]
-    );
-    let messages = events
+    assert!(steered, "test never observed a streaming update");
+    let first_run_messages = events
         .iter()
         .rev()
         .find_map(|event| match event {
@@ -313,11 +309,44 @@ fn model_and_thinking_changes_apply_from_the_next_turn() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(messages.len(), 4);
-    assert!(assistant_text(&messages[1]).contains("streaming words"));
+    assert_eq!(first_run_messages.len(), 4);
+    assert!(assistant_text(&first_run_messages[1]).contains("streaming words"));
     assert!(
-        assistant_text(&messages[3]).contains("SECOND MODEL REPLY"),
-        "the queued turn should use the updated config"
+        assistant_text(&first_run_messages[3]).contains("FIRST MODEL STEER REPLY"),
+        "in-flight steered messages stay on the running agent's model"
+    );
+
+    let updated = AppConfig {
+        default_model: Some("switched-model".into()),
+        ..AppConfig::default()
+    };
+    service
+        .start_run(RunRequest {
+            session_id: "s-switch".into(),
+            workspace: workspace.clone(),
+            history: first_run_messages,
+            text: "next run prompt".into(),
+            images: Vec::new(),
+            config: updated,
+            model_config: SessionModelConfig::default(),
+            mcp_overrides: Default::default(),
+            disabled_skills: Vec::new(),
+            mode: Default::default(),
+            mode_state: Default::default(),
+        })
+        .unwrap();
+    let second_events = wait_finished(&rx, Duration::from_secs(15), |_| {});
+    let second_messages = second_events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            UiEvent::RunFinished { messages, .. } => Some(messages.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        assistant_text(second_messages.last().unwrap()).contains("SECOND MODEL REPLY"),
+        "the next run should use the updated model"
     );
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }

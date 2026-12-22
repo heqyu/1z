@@ -1,14 +1,11 @@
 //! The agent run service: drives pi-rust agents on a background Tokio runtime and reports
 //! progress to the UI as [`UiEvent`]s.
 //!
-//! Each session has at most one active *run*. A run is a loop of turns:
+//! Each session has at most one active *run*. A run drives a pi-rust `Agent`:
 //! - the first turn prompts the agent with the user's message;
-//! - while a turn is streaming, messages can be appended to a queue without interrupting it
-//!   ("排队消息，不中断模型输出"); each queued message becomes the next turn once the current
-//!   one settles; a queued message can instead be steered into the running turn with
-//!   `steer_queued`, which calls `Agent::steer` so pi-rust injects it before the next model call;
-//! - "中断并发送" aborts the current turn and immediately starts a new turn with the new text
-//!   (queued messages are discarded);
+//! - while a run is active, additional user messages are always injected via `steer_message`,
+//!   which calls `Agent::steer` so pi-rust delivers them before the next model call without
+//!   interrupting the current output or tool batch;
 //! - "停止" aborts the current turn and ends the run.
 
 mod context;
@@ -36,7 +33,7 @@ use rpi_agent::message::AgentMessage;
 use rpi_agent::Agent;
 use rpi_ai::types::ImageContent;
 use runner::run_loop;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
@@ -66,7 +63,7 @@ pub enum UiEvent {
         aborted: bool,
         error: Option<String>,
     },
-    /// The run ended (after all queued turns or on abort/error).
+    /// The run ended (on completion, abort, or error).
     RunFinished {
         session_id: String,
         messages: Vec<AgentMessage>,
@@ -87,16 +84,9 @@ pub enum UiEvent {
     },
     /// The run could not start (for example the model has no credentials).
     RunFailed { session_id: String, error: String },
-    /// Queued follow-up messages changed.
-    QueueChanged {
-        session_id: String,
-        queue: Vec<String>,
-        /// Index of the queued message currently being edited (held back from auto-send).
-        editing: Option<usize>,
-    },
-    /// A queued message was steered into the running turn. Emitted immediately (before the
+    /// A user message was steered into the running session. Emitted immediately (before the
     /// agent drains its steering queue and emits the injected user message) so the UI can show
-    /// the user bubble right away.
+    /// the pending message right away.
     Steered {
         session_id: String,
         message: AgentMessage,
@@ -140,8 +130,8 @@ pub struct RunRequest {
     pub config: AppConfig,
     /// Model choices remembered by this session (only this session).
     pub model_config: SessionModelConfig,
-    /// Global MCP server ids disabled for this session.
-    pub disabled_mcps: Vec<String>,
+    /// Per-session MCP overrides (`server_id -> enabled`), taking precedence over global disabled.
+    pub mcp_overrides: BTreeMap<String, bool>,
     /// Skill names disabled for this session.
     pub disabled_skills: Vec<String>,
     /// Work mode of the session; fixed for the whole run.
@@ -158,8 +148,8 @@ struct RunHandle {
     config: Mutex<AppConfig>,
     /// Model choices of this session; authoritative over the global config for each turn.
     model_config: Mutex<SessionModelConfig>,
-    /// Session-level MCP servers disabled for this run; read fresh at each turn.
-    disabled_mcps: Mutex<Vec<String>>,
+    /// Session-level MCP overrides for this run; read fresh at each turn.
+    mcp_overrides: Mutex<BTreeMap<String, bool>>,
     /// Session-level skills disabled for this run; read fresh at each turn.
     disabled_skills: Mutex<Vec<String>>,
     /// Session goal; read fresh at each turn and cleared when a run completes successfully.
@@ -173,7 +163,7 @@ pub struct CompactionRequest {
     pub workspace: PathBuf,
     pub messages: Vec<AgentMessage>,
     pub config: AppConfig,
-    pub disabled_mcps: Vec<String>,
+    pub mcp_overrides: BTreeMap<String, bool>,
     pub goal: Option<String>,
     pub instructions: Option<String>,
     /// True for threshold-triggered automatic compaction rather than manual `/compact`.
@@ -293,7 +283,7 @@ impl AgentService {
             state: Mutex::new(QueueState::default()),
             config: Mutex::new(request.config.clone()),
             model_config: Mutex::new(request.model_config.clone()),
-            disabled_mcps: Mutex::new(request.disabled_mcps.clone()),
+            mcp_overrides: Mutex::new(request.mcp_overrides.clone()),
             disabled_skills: Mutex::new(request.disabled_skills.clone()),
             goal: Mutex::new(goal),
         });
@@ -371,7 +361,7 @@ impl AgentService {
             let outcome: Result<(Vec<AgentMessage>, u64, u64), String> = async {
                 let binding = resolver(&request.config)?;
                 let active_mcp = crate::mcp::load_codebuddy_config(&paths)
-                    .active_servers(&request.disabled_mcps);
+                    .active_servers(&request.mcp_overrides);
                 let overhead = estimate_static_overhead_tokens(
                     &paths,
                     &request.workspace,
@@ -449,15 +439,15 @@ impl AgentService {
         Ok(())
     }
 
-    /// Updates the session-level MCP disable list for an active run; applies from the next turn.
-    pub fn set_disabled_mcps(
+    /// Updates the session-level MCP overrides for an active run; applies from the next turn.
+    pub fn set_mcp_overrides(
         &self,
         session_id: &str,
-        disabled_mcps: Vec<String>,
+        mcp_overrides: BTreeMap<String, bool>,
     ) -> Result<(), String> {
         let handle = self.handle(session_id)?;
-        if let Ok(mut slot) = handle.disabled_mcps.lock() {
-            *slot = disabled_mcps;
+        if let Ok(mut slot) = handle.mcp_overrides.lock() {
+            *slot = mcp_overrides;
         }
         Ok(())
     }

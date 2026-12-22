@@ -170,6 +170,13 @@ fn build_stack(paths: AppPaths, resolver: Resolver) -> Result<BuiltDaemon, Strin
     if recovered > 0 {
         eprintln!("recovered {recovered} interrupted session(s)");
     }
+    let pruned = store.prune_stale_untagged(
+        crate::util::now_ms(),
+        crate::session::STALE_UNTAGGED_SESSION_MAX_AGE_MS,
+    );
+    if pruned > 0 {
+        eprintln!("pruned {pruned} stale untagged session(s)");
+    }
     let store = Arc::new(Mutex::new(store));
     let (event_tx, event_rx) = mpsc::unbounded_channel::<UiEvent>();
     let notify = move |event: UiEvent| {

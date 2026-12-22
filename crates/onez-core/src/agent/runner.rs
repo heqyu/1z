@@ -117,7 +117,7 @@ pub(super) async fn run_loop(
         mut images,
         config: initial_config,
         model_config: _,
-        disabled_mcps: _,
+        mcp_overrides: _,
         disabled_skills: _,
         mode,
         mut mode_state,
@@ -150,23 +150,19 @@ pub(super) async fn run_loop(
         publish_mode_state(&notify, &session_id, &mut published_mode_state, &mode_state);
     }
 
-    let notify_queue_cleared = || {
-        notify(UiEvent::QueueChanged {
-            session_id: session_id.clone(),
-            queue: Vec::new(),
-            editing: None,
-        });
-    };
     let mut last_aborted = false;
     let mut last_error: Option<String> = None;
     let mut stream_stall_retries: u32 = 0;
+    // Set only when a steering message arrived right after `agent_loop` drained steering and
+    // before the runner cleared the active `Agent` slot; preserves the exact `AgentMessage`
+    // already broadcast in `UiEvent::Steered`.
+    let mut steered_prompt: Option<AgentMessage> = None;
     // Goal injected into the most recent turn; used to avoid clearing a goal that was set
     // after that turn started.
     let mut applied_goal: Option<String> = None;
 
     'turns: loop {
         let turn_request_id = crate::request_trace::new_request_id();
-        // A replacement requested before this turn started simply becomes this turn's text.
         {
             let mut state = match handle.state.lock() {
                 Ok(state) => state,
@@ -175,15 +171,8 @@ pub(super) async fn run_loop(
             // Stop may arrive before the first turn, e.g. while a checkpoint is being made.
             if state.is_aborted() {
                 last_aborted = true;
+                state.finish();
                 break;
-            }
-            if let Some(interrupt) = state.take_interrupt() {
-                drop(state);
-                if interrupt.cleared_queue {
-                    notify_queue_cleared();
-                }
-                text = interrupt.text;
-                images.clear();
             }
         }
 
@@ -207,6 +196,9 @@ pub(super) async fn run_loop(
         let binding = match resolver(&turn_config) {
             Ok(binding) => binding,
             Err(error) => {
+                if let Ok(mut state) = handle.state.lock() {
+                    state.finish();
+                }
                 return UiEvent::RunFailed { session_id, error };
             }
         };
@@ -214,14 +206,14 @@ pub(super) async fn run_loop(
 
         // Build fresh context every turn so skill/memory edits and MCP settings apply immediately.
         let model_label = resolved.model.id.clone();
-        let disabled_mcps = handle
-            .disabled_mcps
+        let mcp_overrides = handle
+            .mcp_overrides
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default();
         let mcp_config = crate::mcp::load_codebuddy_config(&paths);
         let active_mcp_servers = if mode.uses_mcp() {
-            mcp_config.active_servers(&disabled_mcps)
+            mcp_config.active_servers(&mcp_overrides)
         } else {
             Vec::new()
         };
@@ -274,9 +266,15 @@ pub(super) async fn run_loop(
             subagent_runtime,
         );
         if mode.uses_mcp() {
+            let mcp_auth = paths.mcp_auth_file();
             tools.extend(
-                crate::mcp::connect_enabled_tools(&mcp_config, &disabled_mcps, Some(&workspace))
-                    .await,
+                crate::mcp::connect_enabled_tools(
+                    &mcp_config,
+                    &mcp_overrides,
+                    Some(&workspace),
+                    Some(&mcp_auth),
+                )
+                .await,
             );
         }
 
@@ -294,10 +292,12 @@ pub(super) async fn run_loop(
         // threshold, summarize the active transcript so later requests start from a checkpoint
         // instead of relying only on trimming. Failures fall back to budget trimming below.
         if budget > 0 && crate::compact::has_compactable_content(&history) {
-            let pending_message = AgentMessage::User(UserMessage::new(
-                crate::image::user_content_with_images(&text, &images),
-                crate::util::now_ms(),
-            ));
+            let pending_message = steered_prompt.clone().unwrap_or_else(|| {
+                AgentMessage::User(UserMessage::new(
+                    crate::image::user_content_with_images(&text, &images),
+                    crate::util::now_ms(),
+                ))
+            });
             let pending_tokens = crate::session::estimate_message_tokens_with_replay(
                 &pending_message,
                 replay_thinking,
@@ -405,17 +405,19 @@ pub(super) async fn run_loop(
         {
             Ok(agent) => agent,
             Err(err) => {
+                if let Ok(mut state) = handle.state.lock() {
+                    state.finish();
+                }
                 return UiEvent::RunFailed {
                     session_id,
                     error: format!("无法创建智能体：{err}"),
                 };
             }
         };
-        if let Ok(mut slot) = handle.agent.lock() {
-            *slot = Some(agent.clone());
-        }
 
-        // A stop or replacement can arrive while connecting tools or compacting history.
+        // Publish the agent under `state` lock first (matching `steer_message`), so any steering
+        // messages that arrived before the agent was ready are forwarded exactly once and a stop
+        // arriving during setup aborts cleanly.
         {
             let mut state = match handle.state.lock() {
                 Ok(state) => state,
@@ -423,45 +425,45 @@ pub(super) async fn run_loop(
             };
             if state.is_aborted() {
                 last_aborted = true;
+                state.finish();
                 break;
             }
-            if let Some(interrupt) = state.take_interrupt() {
-                drop(state);
-                if let Ok(mut slot) = handle.agent.lock() {
-                    *slot = None;
-                }
-                if interrupt.cleared_queue {
-                    notify_queue_cleared();
-                }
-                text = interrupt.text;
-                images.clear();
-                continue 'turns;
+            if let Ok(mut slot) = handle.agent.lock() {
+                *slot = Some(agent.clone());
+            }
+            for pending in state.pending_steers() {
+                agent.steer(pending);
             }
         }
 
-        let turn_images = std::mem::take(&mut images);
-        notify(UiEvent::TurnStarted {
-            session_id: session_id.clone(),
-            text: text.clone(),
-        });
+        let prompt_message = match steered_prompt.take() {
+            Some(message) => message,
+            None => {
+                let turn_images = std::mem::take(&mut images);
+                notify(UiEvent::TurnStarted {
+                    session_id: session_id.clone(),
+                    text: text.clone(),
+                });
 
-        // First message of a new session: ask the model for a short title in parallel with the
-        // turn, using the editable rename Markdown template (`rename.md`).
-        spawn_auto_title(
-            &paths,
-            &notify,
-            &session_id,
-            &binding,
-            &history,
-            &text,
-            &turn_request_id,
-        );
+                // First message of a new session: ask the model for a short title in parallel with
+                // the turn, using the editable rename Markdown template (`rename.md`).
+                spawn_auto_title(
+                    &paths,
+                    &notify,
+                    &session_id,
+                    &binding,
+                    &history,
+                    &text,
+                    &turn_request_id,
+                );
+
+                let content = crate::image::user_content_with_images(&text, &turn_images);
+                AgentMessage::User(UserMessage::new(content, crate::util::now_ms()))
+            }
+        };
 
         let mut rx = agent.subscribe();
         let prompt_result = {
-            let content = crate::image::user_content_with_images(&text, &turn_images);
-            let prompt_message =
-                AgentMessage::User(UserMessage::new(content, crate::util::now_ms()));
             let mut prompt = Box::pin(agent.prompt_message(prompt_message));
             let mut rx_open = true;
             loop {
@@ -500,7 +502,7 @@ pub(super) async fn run_loop(
         };
         let start = history.len();
         let mut messages = history;
-        messages.extend(tail);
+        messages.extend(tail.iter().cloned());
         let last_assistant = messages[start..]
             .iter()
             .rev()
@@ -537,9 +539,59 @@ pub(super) async fn run_loop(
         if turn_error.is_none() {
             stream_stall_retries = 0;
         }
-        if let Ok(mut slot) = handle.agent.lock() {
-            *slot = None;
+
+        enum NextStep {
+            RetryStall,
+            UnconsumedSteer(AgentMessage),
+            Done,
         }
+        let next_step = {
+            let mut guard = match handle.state.lock() {
+                Ok(state) => state,
+                Err(_) => {
+                    if let Ok(mut slot) = handle.agent.lock() {
+                        *slot = None;
+                    }
+                    notify(UiEvent::TurnSettled {
+                        session_id: session_id.clone(),
+                        messages: messages.clone(),
+                        aborted,
+                        error: turn_error.clone(),
+                    });
+                    history = messages;
+                    last_aborted = aborted;
+                    last_error = turn_error;
+                    break;
+                }
+            };
+            if let Ok(mut slot) = handle.agent.lock() {
+                *slot = None;
+            }
+            guard.reconcile_settled(&tail);
+            if stream_stalled
+                && !guard.is_aborted()
+                && stream_stall_retries < STREAM_STALL_MAX_RETRIES
+            {
+                // The model stream stalled (SSE idle timeout): retry automatically by sending
+                // the continuation prompt as the next user turn, keeping any pending steers.
+                stream_stall_retries += 1;
+                NextStep::RetryStall
+            } else if guard.is_aborted() || aborted || turn_error.is_some() {
+                last_aborted = aborted || guard.is_aborted();
+                last_error = turn_error.clone();
+                guard.finish();
+                NextStep::Done
+            } else if let Some(message) = guard.pop_unconsumed_steer() {
+                // A steering message arrived right after `agent_loop` finished draining and before
+                // the agent slot was cleared; continue the run with that exact message.
+                NextStep::UnconsumedSteer(message)
+            } else {
+                last_aborted = aborted;
+                last_error = turn_error.clone();
+                guard.finish();
+                NextStep::Done
+            }
+        };
 
         notify(UiEvent::TurnSettled {
             session_id: session_id.clone(),
@@ -549,90 +601,18 @@ pub(super) async fn run_loop(
         });
         history = messages;
 
-        last_aborted = aborted;
-        last_error = turn_error.clone();
-
-        enum NextStep {
-            ContinueTurns,
-            WaitForEdit,
-            NextTurn(String),
-            Done,
-        }
-        let mut next: Option<String> = None;
-        loop {
-            let step = {
-                let mut guard = handle.state.lock().ok();
-                let Some(state) = guard.as_deref_mut() else {
-                    break;
-                };
-                if let Some(interrupt) = state.take_interrupt() {
-                    // "中断并发送": replace whatever was running with the new message.
-                    drop(guard);
-                    if interrupt.cleared_queue {
-                        notify_queue_cleared();
-                    }
-                    text = interrupt.text;
-                    NextStep::ContinueTurns
-                } else if stream_stalled
-                    && !state.is_aborted()
-                    && stream_stall_retries < STREAM_STALL_MAX_RETRIES
-                {
-                    // The model stream stalled (SSE idle timeout): retry automatically by sending
-                    // the continuation prompt as the next user turn, keeping the rest of the queue.
-                    stream_stall_retries += 1;
-                    drop(guard);
-                    text = STREAM_STALL_CONTINUE_PROMPT.to_string();
-                    images.clear();
-                    NextStep::ContinueTurns
-                } else if state.is_aborted() || aborted || turn_error.is_some() {
-                    // Stop pressed, aborted turn, or provider error: do not continue with the queue.
-                    last_aborted |= state.is_aborted();
-                    let had_queue = state.finish();
-                    drop(guard);
-                    if had_queue {
-                        notify_queue_cleared();
-                    }
-                    NextStep::Done
-                } else if state.holding_front_for_edit() {
-                    // The front queued message is being edited: hold it back and keep the run open
-                    // until the edit is saved/cancelled or the run is stopped.
-                    NextStep::WaitForEdit
-                } else if let Some((next_text, queue, editing)) = state.pop_next() {
-                    // Queued follow-up message becomes the next turn.
-                    drop(guard);
-                    notify(UiEvent::QueueChanged {
-                        session_id: session_id.clone(),
-                        queue,
-                        editing,
-                    });
-                    NextStep::NextTurn(next_text)
-                } else {
-                    let had_queue = state.finish();
-                    drop(guard);
-                    if had_queue {
-                        notify_queue_cleared();
-                    }
-                    NextStep::Done
-                }
-            };
-            match step {
-                NextStep::ContinueTurns => continue 'turns,
-                NextStep::WaitForEdit => {
-                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                }
-                NextStep::NextTurn(next_text) => {
-                    next = Some(next_text);
-                    break;
-                }
-                NextStep::Done => break,
-            }
-        }
-        match next {
-            Some(next_text) => {
-                text = next_text;
+        match next_step {
+            NextStep::RetryStall => {
+                text = STREAM_STALL_CONTINUE_PROMPT.to_string();
+                images.clear();
                 continue 'turns;
             }
-            None => break,
+            NextStep::UnconsumedSteer(message) => {
+                steered_prompt = Some(message);
+                images.clear();
+                continue 'turns;
+            }
+            NextStep::Done => break,
         }
     }
 

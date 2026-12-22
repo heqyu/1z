@@ -39,29 +39,38 @@ fn strip_winc_wait_flag(program: &str, args: &mut Vec<String>) {
     }
 }
 
-/// Opens a single file with the configured editor program. When the template contains `{file}`
-/// it is substituted; otherwise the configured program is launched with the file path as its
-/// only argument (for example `winc.exe -d {old} {new}` opens the file in Winc). An empty
-/// template falls back to the system default program.
-pub(crate) fn open_file_with_editor(template: &str, path: &Path) -> Result<(), String> {
-    let file = path.to_string_lossy().to_string();
-    let template = template.trim();
-    if template.is_empty() {
-        return open_with_system(&file);
-    }
-    let tokens = file_diff::split_command_line(template);
-    let Some(program) = tokens.first() else {
-        return open_with_system(&file);
+/// Builds the `(program, args)` invocation to open a file or directory with the configured
+/// external editor. Supports `{path}`, `{file}` and `{dir}` placeholders; when none are present,
+/// appends the target path after any configured flags.
+pub(crate) fn build_editor_command(template: &str, path: &Path) -> Option<(String, Vec<String>)> {
+    let target = path.to_string_lossy().to_string();
+    let tokens = file_diff::split_command_line(template.trim());
+    let program = tokens.first()?;
+    let has_placeholder = tokens.iter().any(|token| {
+        token.contains("{path}") || token.contains("{file}") || token.contains("{dir}")
+    });
+    let substitute = |token: &str| {
+        token
+            .replace("{path}", &target)
+            .replace("{file}", &target)
+            .replace("{dir}", &target)
     };
-    let (program, args) = if tokens.iter().any(|token| token.contains("{file}")) {
-        let program = program.replace("{file}", &file);
-        let args: Vec<String> = tokens[1..]
-            .iter()
-            .map(|token| token.replace("{file}", &file))
-            .collect();
-        (program, args)
+    if has_placeholder {
+        let program = substitute(program);
+        let args = tokens[1..].iter().map(|token| substitute(token)).collect();
+        Some((program, args))
     } else {
-        (program.clone(), vec![file])
+        let mut args: Vec<String> = tokens[1..].to_vec();
+        args.push(target);
+        Some((program.clone(), args))
+    }
+}
+
+/// Opens a file or workspace directory with the configured external editor. An empty template
+/// falls back to the system default handler.
+pub(crate) fn open_path_with_editor(template: &str, path: &Path) -> Result<(), String> {
+    let Some((program, args)) = build_editor_command(template, path) else {
+        return open_with_system(&path.to_string_lossy());
     };
     let mut command = Command::new(&program);
     command.args(&args);
@@ -119,5 +128,35 @@ mod tests {
         let mut other = args(&["-w", "-d", "a", "b"]);
         strip_winc_wait_flag("other.exe", &mut other);
         assert_eq!(other, vec!["-w", "-d", "a", "b"]);
+    }
+
+    #[test]
+    fn editor_command_opens_files_and_directories_with_same_editor() {
+        let dir = Path::new(r"E:\aigc\1z");
+        let file = Path::new(r"E:\aigc\1z\Cargo.toml");
+
+        assert_eq!(
+            build_editor_command(r"E:\aigc\Winc\target\release\winc.exe", dir),
+            Some((
+                r"E:\aigc\Winc\target\release\winc.exe".into(),
+                vec![r"E:\aigc\1z".into()],
+            ))
+        );
+        assert_eq!(
+            build_editor_command(r"E:\aigc\Winc\target\release\winc.exe", file),
+            Some((
+                r"E:\aigc\Winc\target\release\winc.exe".into(),
+                vec![r"E:\aigc\1z\Cargo.toml".into()],
+            ))
+        );
+        assert_eq!(
+            build_editor_command("code --reuse-window {dir}", dir),
+            Some(("code".into(), vec!["--reuse-window".into(), r"E:\aigc\1z".into()]))
+        );
+        assert_eq!(
+            build_editor_command("code -r", file),
+            Some(("code".into(), vec!["-r".into(), r"E:\aigc\1z\Cargo.toml".into()]))
+        );
+        assert_eq!(build_editor_command("   ", file), None);
     }
 }

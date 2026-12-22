@@ -79,7 +79,7 @@ pub fn uses_subagent(self) -> bool {
 ### 字段语义
 - `kind`：
   - `explore`（默认）：跨目录查找实现、追踪调用链、读大量文件 / 日志并提炼结论与精确文件路径 / 行号。
-  - `review`：独立审阅工作区改动（`git status` / `git diff` + 关键上下文文件），按严重度输出具体缺陷与风险，不带父会话修改偏见。
+  - `review`：独立审阅工作区改动（`git status` / `git diff` + 关键上下文文件），按严重度输出具体缺陷与风险，不带父会话修改偏见；当工作区存在非空的 `<workspace>/.1z/review.md` 时自动注入为 `## Project Review Rules` 段落（支持内置 `general` / `game-lua` 及 `~/.1z/subagents/review-templates/*.md` 模板一键加载）。
 - `model`：
   - 省略时按 `kind` 推导：`explore` 默认 `fast`，`review` 默认 `inherit`。
 
@@ -125,8 +125,12 @@ pub struct SubagentRuntime {
 **禁止**在 `SubagentTool` 内直接调用 `AppConfig::resolve()`，否则基于 `AgentService::with_resolver` 注入的 `FauxProvider` 端到端测试会失败。
 
 解析规则：
-1. `model == Inherit`：直接复用 `runtime.parent_binding`。
-2. `model == Fast`：
+1. `kind == Review` 且 `turn_config.subagent.review` 非空（桌面「设置 → 模型 → 代码审查子智能体」或 `~/.1z/config.json` 的 `subagent.review`）：
+   - 若 `parent_binding.provider.id() == "faux"`：直接复用 `parent_binding`，确保 `FauxScript` 响应队列确定性。
+   - 若 `subagent.review.model` 非空：从 `turn_config` 派生临时 `AppConfig` 并调用 `derived.select_model(model_key)`，经 `(runtime.resolver)(&derived)` 解析；若解析失败（如服务商/模型不存在或缺少凭证），记录诊断日志并自动回退到 `runtime.parent_binding`。
+   - 若 `subagent.review.thinking_level` 非空且在目标模型 `supported_thinking_levels()` 内，则覆盖思考强度；否则沿用该模型的默认/已保存思考强度（仅配思考强度未配模型时作用于父模型）。
+2. `model == Inherit`（含未配置 `subagent.review` 时的 `review`）：直接复用 `runtime.parent_binding`。
+3. `model == Fast`：
    - 若 `parent_binding.provider.id() == "faux"`：直接复用 `parent_binding`（可把 `thinking_level` 降为 `preset_thinking_level(&levels, PresetLevel::Easy)`），确保 `FauxScript` 响应队列确定性。
    - 否则从 `turn_config` 派生一份临时 `AppConfig`：
      - 若 `turn_config.presets.easy.model` 非空，则调用 `derived.select_model(model_key)`；

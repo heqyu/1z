@@ -54,14 +54,7 @@ impl Sessions {
         use Activity::*;
         let id = match &request {
             Request::StartRun { session_id, .. }
-            | Request::QueueMessage { session_id, .. }
-            | Request::CancelQueued { session_id, .. }
-            | Request::SteerQueued { session_id, .. }
-            | Request::InterruptQueued { session_id, .. }
-            | Request::BeginEditQueued { session_id, .. }
-            | Request::CommitEditQueued { session_id, .. }
-            | Request::CancelEditQueued { session_id }
-            | Request::InterruptAndSend { session_id, .. }
+            | Request::SteerMessage { session_id, .. }
             | Request::Abort { session_id }
             | Request::SetSessionMcp { session_id, .. }
             | Request::SetSessionSkills { session_id, .. }
@@ -133,7 +126,6 @@ impl Sessions {
             | UiEvent::SessionGoalCleared { session_id, .. }
             | UiEvent::ModeStateChanged { session_id, .. }
             | UiEvent::TodosUpdated { session_id, .. }
-            | UiEvent::QueueChanged { session_id, .. }
             | UiEvent::Steered { session_id, .. }
             | UiEvent::TraceUpdated { session_id, .. }
             | UiEvent::CompactionStarted { session_id, .. }
