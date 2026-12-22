@@ -1,16 +1,17 @@
-//! Changed file list, pinned turn headers, inline diff and per-file rollback.
+//! Changed file list, pinned turn headers and per-file actions. The diff itself opens in the
+//! separate Diff window (see `diff_view`).
 
 use super::change_list::{ChangeList, ChangeRow, TurnHeaderInfo};
 use super::editor::launch_diff;
 use super::{
-    file_basename, hairline, hint, inspector_link_button, inspector_outline_button,
-    workspace_relative, ChangedFile,
+    file_basename, hint, inspector_link_button, inspector_outline_button, workspace_relative,
+    ChangedFile,
 };
 use crate::app::{find_tool_result, ChangesMode, OnezApp};
 use crate::theme;
 use crate::widgets;
 use cpui::{Color, CursorIcon, IconName, Place, Rect, Response, Style, Theme, Ui};
-use onez_core::diff::{self as file_diff, ChangeKind as FileChangeKind, DiffLineKind};
+use onez_core::diff::{self as file_diff, ChangeKind as FileChangeKind};
 use onez_core::types::{AgentMessage, Content};
 use onez_core::util;
 use std::collections::{HashMap, HashSet};
@@ -35,9 +36,9 @@ impl OnezApp {
         let show_artifacts = self.show_process_artifacts;
         let list = ChangeList::new(cache, mode, show_artifacts);
         let (hidden_count, added, removed) = (list.artifacts, list.added, list.removed);
-        let preview = list.preview(self.changes_preview.as_deref());
-        if self.changes_preview.as_deref() != preview.map(|row| row.key.as_str()) {
-            self.changes_preview = preview.map(|row| row.key.clone());
+        let selected = list.preview(self.changes_selected.as_deref());
+        if self.changes_selected.as_deref() != selected.map(|row| row.key.as_str()) {
+            self.changes_selected = selected.map(|row| row.key.clone());
         }
         let previous_rects = &self.changes_row_rects;
         let pointer = ui.pointer();
@@ -46,10 +47,11 @@ impl OnezApp {
         let mut toggle_turn: Option<usize> = None;
         let latest = list.latest_rows();
 
-        let mut set_preview: Option<String> = None;
+        let mut set_selected: Option<String> = None;
         let mut rollback_file: Option<ChangedFile> = None;
         let mut rollback_all = None;
         let mut open_diff: Option<(String, Option<usize>)> = None;
+        let mut open_window: Option<(ChangedFile, Option<usize>, bool)> = None;
         let mut toggle_artifacts = false;
 
         ui.column().w_fill().h_fill().gap(8).children(|ui| {
@@ -105,161 +107,92 @@ impl OnezApp {
                 });
             }
 
-            let mut preview_height = self.changes_preview_height;
-            ui.resizable(&mut preview_height)
-                .vertical()
-                .size_second()
-                .min(110.0)
-                .max(520.0)
-                .min_rest(150.0)
-                .first(|ui| {
-                    let mut turn_header_rects: Vec<(usize, Rect)> = Vec::new();
-                    let (_, scroll) = ui
-                        .scroll()
-                        .w_fill()
-                        .fill()
-                        .gap(1)
-                        .scrollbar_gutter()
-                        .children_with_response(|ui| {
-                            if list.rows.is_empty() {
-                                if hidden_count > 0 {
-                                    hint(ui, "本次会话只产生了过程产物，已默认隐藏。");
-                                } else {
-                                    hint(ui, "本次会话还没有文件变更。智能体写入或编辑文件后会显示在这里。");
-                                }
-                            }
-                            let mut render_row = |ui: &mut Ui, row: &ChangeRow<'_>| {
-                                let hovered = pointer.is_some_and(|(x, y)| {
-                                    previous_rects
-                                        .get(&row.key)
-                                        .is_some_and(|rect| rect.contains(x, y))
-                                });
-                                let (outcome, rect) = change_row(
-                                    ui,
-                                    &t,
-                                    workspace,
-                                    row.file,
-                                    preview.is_some_and(|selected| selected.key == row.key),
-                                    hovered,
+            let mut turn_header_rects: Vec<(usize, Rect)> = Vec::new();
+            let (_, scroll) = ui
+                .scroll()
+                .w_fill()
+                .fill()
+                .gap(1)
+                .scrollbar_gutter()
+                .children_with_response(|ui| {
+                    if list.rows.is_empty() {
+                        if hidden_count > 0 {
+                            hint(ui, "本次会话只产生了过程产物，已默认隐藏。");
+                        } else {
+                            hint(ui, "本次会话还没有文件变更。智能体写入或编辑文件后会显示在这里。");
+                        }
+                    }
+                    let mut render_row = |ui: &mut Ui, row: &ChangeRow<'_>| {
+                        let hovered = pointer.is_some_and(|(x, y)| {
+                            previous_rects
+                                .get(&row.key)
+                                .is_some_and(|rect| rect.contains(x, y))
+                        });
+                        let (outcome, rect) = change_row(
+                            ui,
+                            &t,
+                            workspace,
+                            row.file,
+                            selected.is_some_and(|selected| selected.key == row.key),
+                            hovered,
+                            list.can_rollback(row),
+                        );
+                        next_rects.insert(row.key.clone(), rect);
+                        match outcome {
+                            ChangeRowOutcome::None => {}
+                            ChangeRowOutcome::Preview => {
+                                set_selected = Some(row.key.clone());
+                                open_window = Some((
+                                    row.file.clone(),
+                                    row.turn,
                                     list.can_rollback(row),
-                                );
-                                next_rects.insert(row.key.clone(), rect);
-                                match outcome {
-                                    ChangeRowOutcome::None => {}
-                                    ChangeRowOutcome::Preview => set_preview = Some(row.key.clone()),
-                                    ChangeRowOutcome::Rollback => {
-                                        rollback_file = Some(row.file.clone())
-                                    }
-                                    ChangeRowOutcome::Open => {
-                                        open_diff = Some((row.file.path.clone(), row.turn))
-                                    }
+                                ));
+                            }
+                            ChangeRowOutcome::Rollback => rollback_file = Some(row.file.clone()),
+                            ChangeRowOutcome::Open => {
+                                open_diff = Some((row.file.path.clone(), row.turn))
+                            }
+                        }
+                    };
+                    match mode {
+                        ChangesMode::ByTurn => {
+                            for (i, info) in list.turns.iter().enumerate() {
+                                if i > 0 {
+                                    ui.container(Style::default().w_fill().h(6))
+                                        .children(|_| {});
                                 }
-                            };
-                            match mode {
-                                ChangesMode::ByTurn => {
-                                    for (i, info) in list.turns.iter().enumerate() {
-                                        if i > 0 {
-                                            ui.container(Style::default().w_fill().h(6))
-                                                .children(|_| {});
-                                        }
-                                        let collapsed = collapsed_turns.contains(&info.index);
-                                        let header = changes_turn_header(ui, &t, info, collapsed);
-                                        turn_header_rects.push((info.index, header.rect()));
-                                        if header.clicked() {
-                                            toggle_turn = Some(info.index);
-                                        }
-                                        if !collapsed {
-                                            for row in &list.rows[info.rows.clone()] {
-                                                render_row(ui, row);
-                                            }
-                                        }
-                                    }
+                                let collapsed = collapsed_turns.contains(&info.index);
+                                let header = changes_turn_header(ui, &t, info, collapsed);
+                                turn_header_rects.push((info.index, header.rect()));
+                                if header.clicked() {
+                                    toggle_turn = Some(info.index);
                                 }
-                                ChangesMode::Overall => {
-                                    for row in &list.rows {
+                                if !collapsed {
+                                    for row in &list.rows[info.rows.clone()] {
                                         render_row(ui, row);
                                     }
                                 }
                             }
-                        });
-                    if mode == ChangesMode::ByTurn {
-                        if let Some(index) = changes_sticky_turn_overlay(
-                            ui,
-                            &t,
-                            &scroll,
-                            &turn_header_rects,
-                            &list.turns,
-                            collapsed_turns,
-                        ) {
-                            toggle_turn = Some(index);
+                        }
+                        ChangesMode::Overall => {
+                            for row in &list.rows {
+                                render_row(ui, row);
+                            }
                         }
                     }
-                })
-                .second(|ui| {
-                    // Fixed inline Diff preview region below the scrolling list; its divider is
-                    // draggable to resize this region.
-                    ui.container(
-                        Style::column()
-                            .w_fill()
-                            .h_fill()
-                            .bg(t.surface)
-                            .border(1, t.border)
-                            .rounded(12)
-                            .overflow_hidden(),
-                    )
-                    .children(|ui| {
-                        if let Some(row) = preview {
-                            let file = row.file;
-                            let display = workspace_relative(&file.path, workspace);
-                            let (name, _) = split_path(&display);
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .gap(6)
-                                .px(10)
-                                .py(8)
-                                .children(|ui| {
-                                    ui.text(name).text_size(13.0).font_medium().truncate();
-                                    ui.text(format_args!("+{}", file.added))
-                                        .text_size(11.5)
-                                        .text_color(t.success)
-                                        .font_medium();
-                                    ui.text(format_args!("-{}", file.removed))
-                                        .text_size(11.5)
-                                        .text_color(t.danger)
-                                        .font_medium();
-                                    ui.spacer();
-                                    if inspector_outline_button(ui, "在编辑器打开", false) {
-                                        open_diff = Some((file.path.clone(), row.turn));
-                                    }
-                                    if list.can_rollback(row)
-                                        && inspector_outline_button(ui, "回滚此文件", false)
-                                    {
-                                        rollback_file = Some(file.clone());
-                                    }
-                                });
-                            hairline(ui, &t);
-                            if file.running && file.old.is_empty() && file.new.is_empty() {
-                                ui.container(Style::default().w_fill().px(12).py(10))
-                                    .children(|ui| {
-                                        hint(ui, "文件正在写入…");
-                                    });
-                            } else {
-                                ui.scroll().w_fill().fill().children(|ui| {
-                                    render_inline_diff(ui, &t, &file.old, &file.new);
-                                });
-                            }
-                        } else {
-                            ui.container(Style::row().w_fill().fill().center())
-                                .children(|ui| {
-                                    ui.text("选择上方文件查看内联 Diff")
-                                        .text_size(12.0)
-                                        .muted();
-                                });
-                        }
-                    });
                 });
-            self.changes_preview_height = preview_height;
+            if mode == ChangesMode::ByTurn {
+                if let Some(index) = changes_sticky_turn_overlay(
+                    ui,
+                    &t,
+                    &scroll,
+                    &turn_header_rects,
+                    &list.turns,
+                    collapsed_turns,
+                ) {
+                    toggle_turn = Some(index);
+                }
+            }
         });
 
         self.changes_row_rects = next_rects;
@@ -271,14 +204,15 @@ impl OnezApp {
         if toggle_artifacts {
             self.show_process_artifacts = !self.show_process_artifacts;
         }
-        if let Some(key) = set_preview {
-            self.changes_preview = Some(key);
+        if let Some(key) = set_selected {
+            self.changes_selected = Some(key);
         }
         if let Some(file) = rollback_file {
             match self.rollback_changed_file(&file) {
                 Ok(()) => {
                     self.changes_cache = None;
-                    self.changes_preview = None;
+                    self.changes_selected = None;
+                    self.diff_view = None;
                     self.pending_toast = Some(format!("已回滚 {}", file_basename(&file.path)));
                 }
                 Err(err) => self.pending_toast = Some(format!("回滚失败：{err}")),
@@ -295,18 +229,23 @@ impl OnezApp {
             }
             if errors.is_empty() {
                 self.changes_cache = None;
-                self.changes_preview = None;
+                self.changes_selected = None;
+                self.diff_view = None;
                 self.pending_toast = Some(format!("已回滚本轮 {count} 个文件"));
             } else {
                 self.pending_toast = Some(format!("部分回滚失败：{}", errors.join("；")));
             }
         }
-        if let Some((path, turn)) = open_diff {
-            self.open_changes_diff(&path, turn);
+        if let Some((file, turn, can_rollback)) = open_window {
+            self.show_diff_window(ui, &file, turn, can_rollback);
+        } else if let Some((path, turn)) = open_diff {
+            if let Err(err) = self.open_changes_diff(&path, turn) {
+                self.pending_toast = Some(err);
+            }
         }
     }
 
-    fn rollback_changed_file(&mut self, file: &ChangedFile) -> Result<(), String> {
+    pub(super) fn rollback_changed_file(&mut self, file: &ChangedFile) -> Result<(), String> {
         let target = resolve_workspace_path(&self.workspace, &file.path);
         if file.existed_before {
             if let Some(parent) = target.parent() {
@@ -320,16 +259,13 @@ impl OnezApp {
         Ok(())
     }
 
-    fn open_changes_diff(&mut self, path: &str, turn: Option<usize>) {
+    pub(super) fn open_changes_diff(&mut self, path: &str, turn: Option<usize>) -> Result<(), String> {
         match self.write_diff_files(path, turn) {
             Ok((old_path, new_path, diff_path)) => {
-                if let Err(err) =
-                    launch_diff(&self.config.diff_command, &old_path, &new_path, &diff_path)
-                {
-                    self.pending_toast = Some(format!("无法打开 Diff：{err}"));
-                }
+                launch_diff(&self.config.diff_command, &old_path, &new_path, &diff_path)
+                    .map_err(|err| format!("无法打开 Diff：{err}"))
             }
-            Err(err) => self.pending_toast = Some(format!("无法生成 Diff：{err}")),
+            Err(err) => Err(format!("无法生成 Diff：{err}")),
         }
     }
 
@@ -622,73 +558,6 @@ fn change_row(
         return (ChangeRowOutcome::Preview, rect);
     }
     (ChangeRowOutcome::None, rect)
-}
-
-fn render_inline_diff(ui: &mut Ui, t: &Theme, old: &str, new: &str) {
-    let lines = file_diff::diff_lines(old, new, 3);
-    if lines.is_empty() {
-        ui.container(Style::default().w_fill().px(12).py(10))
-            .children(|ui| {
-                hint(ui, "没有可显示的差异内容。");
-            });
-        return;
-    }
-    let max_lines = 200usize;
-    ui.column().w_fill().py(4).gap(0).children(|ui| {
-        for line in lines.iter().take(max_lines) {
-            let (bg, marker, fg) = match line.kind {
-                DiffLineKind::Hunk => (theme::soft(t, t.accent), " ", t.accent),
-                DiffLineKind::Added => (t.success.mix(t.surface, 0.86), "+", t.foreground),
-                DiffLineKind::Removed => (t.danger.mix(t.surface, 0.86), "-", t.foreground),
-                DiffLineKind::Context => (theme::transparent(), " ", t.secondary_foreground),
-            };
-            ui.container(Style::row().w_fill().items_start().bg(bg).px(8).h(18))
-                .children(|ui| {
-                    let old_num = line.old_line.map(|n| n.to_string()).unwrap_or_default();
-                    let new_num = line.new_line.map(|n| n.to_string()).unwrap_or_default();
-                    ui.container(Style::row().w(26).justify_end())
-                        .children(|ui| {
-                            ui.text(old_num).mono().text_size(10.5).muted();
-                        });
-                    ui.container(Style::row().w(26).justify_end())
-                        .children(|ui| {
-                            ui.text(new_num).mono().text_size(10.5).muted();
-                        });
-                    ui.container(Style::row().w(12)).children(|ui| {
-                        ui.text(marker).mono().text_size(11.0).text_color(
-                            if line.kind == DiffLineKind::Hunk {
-                                t.accent
-                            } else if line.kind == DiffLineKind::Added {
-                                t.success
-                            } else if line.kind == DiffLineKind::Removed {
-                                t.danger
-                            } else {
-                                t.muted_foreground
-                            },
-                        );
-                    });
-                    ui.text(&line.text)
-                        .mono()
-                        .text_size(11.5)
-                        .line_height(18.0)
-                        .text_color(fg)
-                        .w_fill()
-                        .truncate();
-                });
-        }
-        if lines.len() > max_lines {
-            ui.container(Style::default().w_fill().px(12).py(5))
-                .children(|ui| {
-                    hint(
-                        ui,
-                        &format!(
-                            "… 还有 {} 行差异，点击「在编辑器打开」查看完整内容",
-                            lines.len() - max_lines
-                        ),
-                    );
-                });
-        }
-    });
 }
 
 fn kind_color(t: &Theme, kind: FileChangeKind) -> Color {

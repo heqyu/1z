@@ -59,6 +59,9 @@ pub struct AppConfig {
     pub last_workspace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_session: Option<String>,
+    /// Width of the left sidebar in logical pixels chosen by dragging its divider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u32>,
     /// Width of the right inspector panel in logical pixels chosen by dragging its divider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inspector_width: Option<u32>,
@@ -154,6 +157,7 @@ impl Default for AppConfig {
             workspaces: Vec::new(),
             last_workspace: None,
             last_session: None,
+            sidebar_width: None,
             inspector_width: None,
             window_width: None,
             window_height: None,

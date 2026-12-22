@@ -281,6 +281,112 @@ pub struct DiffLine {
     pub text: String,
 }
 
+/// Kind of one aligned row in a two-column (split) diff view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffRowKind {
+    Equal,
+    Delete,
+    Insert,
+    Replace,
+}
+
+/// One aligned row of a diff: an unchanged line, a removed line, an added line, or a removed
+/// line paired with the added line that replaced it. The split view draws both sides; the inline
+/// view expands deleted lines before inserted lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffRow {
+    pub kind: DiffRowKind,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+    pub old_text: String,
+    pub new_text: String,
+}
+
+/// Builds aligned diff rows between `old` and `new` from the underlying diff operations.
+/// Line numbers are 1-based; absent sides are `None` with empty text.
+pub fn diff_rows(old: &str, new: &str) -> Vec<DiffRow> {
+    use similar::DiffTag;
+
+    let diff = TextDiff::from_lines(old, new);
+    let mut rows = Vec::new();
+    for op in diff.ops() {
+        let mut old_lines: Vec<(u32, String)> = Vec::new();
+        let mut new_lines: Vec<(u32, String)> = Vec::new();
+        for change in diff.iter_changes(op) {
+            let text = change.value().trim_end_matches(['\n', '\r']).to_string();
+            match change.tag() {
+                ChangeTag::Equal => {
+                    let old_line = change.old_index().map(|index| index as u32 + 1);
+                    let new_line = change.new_index().map(|index| index as u32 + 1);
+                    rows.push(DiffRow {
+                        kind: DiffRowKind::Equal,
+                        old_line,
+                        new_line,
+                        old_text: text.clone(),
+                        new_text: text,
+                    });
+                }
+                ChangeTag::Delete => {
+                    if let Some(index) = change.old_index() {
+                        old_lines.push((index as u32 + 1, text));
+                    }
+                }
+                ChangeTag::Insert => {
+                    if let Some(index) = change.new_index() {
+                        new_lines.push((index as u32 + 1, text));
+                    }
+                }
+            }
+        }
+        match op.tag() {
+            DiffTag::Equal => {}
+            DiffTag::Delete => {
+                for (line, text) in old_lines {
+                    rows.push(DiffRow {
+                        kind: DiffRowKind::Delete,
+                        old_line: Some(line),
+                        new_line: None,
+                        old_text: text,
+                        new_text: String::new(),
+                    });
+                }
+            }
+            DiffTag::Insert => {
+                for (line, text) in new_lines {
+                    rows.push(DiffRow {
+                        kind: DiffRowKind::Insert,
+                        old_line: None,
+                        new_line: Some(line),
+                        old_text: String::new(),
+                        new_text: text,
+                    });
+                }
+            }
+            DiffTag::Replace => {
+                let count = old_lines.len().max(new_lines.len());
+                for index in 0..count {
+                    let old = old_lines.get(index);
+                    let new = new_lines.get(index);
+                    let kind = match (old, new) {
+                        (Some(_), Some(_)) => DiffRowKind::Replace,
+                        (Some(_), None) => DiffRowKind::Delete,
+                        (None, Some(_)) => DiffRowKind::Insert,
+                        (None, None) => continue,
+                    };
+                    rows.push(DiffRow {
+                        kind,
+                        old_line: old.map(|(line, _)| *line),
+                        new_line: new.map(|(line, _)| *line),
+                        old_text: old.map(|(_, text)| text.clone()).unwrap_or_default(),
+                        new_text: new.map(|(_, text)| text.clone()).unwrap_or_default(),
+                    });
+                }
+            }
+        }
+    }
+    rows
+}
+
 /// Builds grouped inline diff lines between `old` and `new` with `context` unchanged lines.
 pub fn diff_lines(old: &str, new: &str, context: usize) -> Vec<DiffLine> {
     let diff = TextDiff::from_lines(old, new);
@@ -583,6 +689,40 @@ mod tests {
             build_launch_command("meld", "/tmp/old.txt", "/tmp/new.txt", "/tmp/change.diff").unwrap();
         assert_eq!(program, "meld");
         assert_eq!(args, vec!["/tmp/old.txt".to_string(), "/tmp/new.txt".to_string()]);
+    }
+
+    #[test]
+    fn diff_rows_align_replacements_and_expose_line_numbers() {
+        let rows = diff_rows("a\nb\nc\n", "a\nB\nC\nd\n");
+        let kinds: Vec<DiffRowKind> = rows.iter().map(|row| row.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                DiffRowKind::Equal,
+                DiffRowKind::Replace,
+                DiffRowKind::Replace,
+                DiffRowKind::Insert
+            ]
+        );
+        assert_eq!(rows[0].old_text, "a");
+        assert_eq!((rows[0].old_line, rows[0].new_line), (Some(1), Some(1)));
+        assert_eq!(rows[1].old_text, "b");
+        assert_eq!(rows[1].new_text, "B");
+        assert_eq!((rows[1].old_line, rows[1].new_line), (Some(2), Some(2)));
+        assert_eq!(rows[2].old_text, "c");
+        assert_eq!(rows[2].new_text, "C");
+        assert_eq!(rows[3].old_line, None);
+        assert_eq!(rows[3].new_line, Some(4));
+        assert_eq!(rows[3].new_text, "d");
+
+        // A pure deletion pairs an old line with an empty new side.
+        let deleted = diff_rows("a\nb\n", "a\n");
+        assert_eq!(deleted.len(), 2);
+        assert_eq!(deleted[1].kind, DiffRowKind::Delete);
+        assert_eq!(deleted[1].old_line, Some(2));
+        assert_eq!(deleted[1].new_line, None);
+        assert_eq!(deleted[1].old_text, "b");
+        assert!(deleted[1].new_text.is_empty());
     }
 
     #[test]

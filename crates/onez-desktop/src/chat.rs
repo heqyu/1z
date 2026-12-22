@@ -68,11 +68,10 @@ impl OnezApp {
                 .children_with_response(|ui| {
                     ui.row()
                         .w_fill()
-                        .justify_center()
                         .px(20)
                         .py(18)
                         .children(|ui| {
-                            ui.column().w_fill().max_w(860).gap(20).children(|ui| {
+                            ui.column().w_fill().gap(20).children(|ui| {
                                 self.transcript(ui, &mut sticky_headers);
                             });
                         });
@@ -131,7 +130,6 @@ impl OnezApp {
     }
 
     fn composer_area(&mut self, ui: &mut Ui, welcome: bool) {
-        let max_w = if welcome { 760.0 } else { 860.0 };
         let side_pad = if welcome { 0.0 } else { 20.0 };
         let top_pad = if welcome { 0.0 } else { 12.0 };
         let bottom_pad = if welcome { 0.0 } else { 12.0 };
@@ -170,12 +168,11 @@ impl OnezApp {
 
         ui.row()
             .w_fill()
-            .justify_center()
             .px(side_pad)
             .pt(top_pad)
             .pb(bottom_pad)
             .children(|ui| {
-                ui.column().w_fill().max_w(max_w).children(|ui| {
+                ui.column().w_fill().children(|ui| {
                     let (_, anchor) = ui
                         .container(Style::column().w_fill())
                         .children_with_response(|ui| {

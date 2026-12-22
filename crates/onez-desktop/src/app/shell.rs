@@ -31,39 +31,63 @@ impl OnezApp {
     }
 
     fn render_shell(&mut self, ui: &mut Ui) {
-        let t = ui.theme();
         let show_inspector = self.inspector_open && self.page == Page::Task;
         ui.row().fill().children(|ui| {
             if !self.sidebar_collapsed {
-                self.sidebar(ui);
-                ui.container(Style::default().w(1).h_fill().bg(t.border))
-                    .children(|_| {});
-            }
-            if show_inspector {
-                let before = self.inspector_target_width();
+                let before = self.sidebar_target_width();
                 let mut width = before;
                 ui.resizable(&mut width)
-                    .size_second()
-                    .min(crate::inspector::INSPECTOR_MIN_WIDTH)
-                    .max(crate::inspector::INSPECTOR_MAX_WIDTH)
-                    .min_rest(crate::inspector::INSPECTOR_MIN_REST_WIDTH)
-                    .first(|ui| self.conversation_pane(ui))
-                    .second(|ui| self.inspector(ui));
+                    .min(crate::inspector::SIDEBAR_MIN_WIDTH)
+                    .max(crate::inspector::SIDEBAR_MAX_WIDTH)
+                    .min_rest(crate::inspector::SIDEBAR_MIN_REST_WIDTH)
+                    .first(|ui| self.sidebar(ui))
+                    .second(|ui| {
+                        ui.container(Style::column().fill()).children(|ui| {
+                            self.main_area(ui, show_inspector);
+                        });
+                    });
                 if (width - before).abs() > 0.5 {
-                    self.inspector_width = Some(width);
-                    self.inspector_width_dirty = true;
+                    self.sidebar_width = Some(width);
+                    self.sidebar_width_dirty = true;
                 }
-                if self.inspector_width_dirty && !ui.input().down {
-                    self.inspector_width_dirty = false;
-                    if let Some(width) = self.inspector_width {
-                        self.config.inspector_width = Some(width.round() as u32);
+                if self.sidebar_width_dirty && !ui.input().down {
+                    self.sidebar_width_dirty = false;
+                    if let Some(width) = self.sidebar_width {
+                        self.config.sidebar_width = Some(width.round() as u32);
                         self.save_config();
                     }
                 }
             } else {
-                self.conversation_pane(ui);
+                self.main_area(ui, show_inspector);
             }
         });
+    }
+
+    fn main_area(&mut self, ui: &mut Ui, show_inspector: bool) {
+        if show_inspector {
+            let before = self.inspector_target_width();
+            let mut width = before;
+            ui.resizable(&mut width)
+                .size_second()
+                .min(crate::inspector::INSPECTOR_MIN_WIDTH)
+                .max(crate::inspector::INSPECTOR_MAX_WIDTH)
+                .min_rest(crate::inspector::INSPECTOR_MIN_REST_WIDTH)
+                .first(|ui| self.conversation_pane(ui))
+                .second(|ui| self.inspector(ui));
+            if (width - before).abs() > 0.5 {
+                self.inspector_width = Some(width);
+                self.inspector_width_dirty = true;
+            }
+            if self.inspector_width_dirty && !ui.input().down {
+                self.inspector_width_dirty = false;
+                if let Some(width) = self.inspector_width {
+                    self.config.inspector_width = Some(width.round() as u32);
+                    self.save_config();
+                }
+            }
+        } else {
+            self.conversation_pane(ui);
+        }
     }
 
     fn conversation_pane(&mut self, ui: &mut Ui) {
@@ -251,6 +275,12 @@ impl OnezApp {
 
 impl App for OnezApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if ui.window() != Window::MAIN {
+            if ui.window() == Self::diff_window() {
+                self.diff_window_ui(ui);
+            }
+            return;
+        }
         if self.window_fit_pending {
             self.window_fit_pending = false;
             if let Some(monitor) = ui.window_monitor() {
@@ -357,6 +387,9 @@ impl App for OnezApp {
             }
             if self.active_running() && ui.key_pressed(Key::Escape) {
                 self.abort_active();
+            }
+            if ui.key_pressed(Key::F7) {
+                self.open_diff_window_for_shortcut(ui);
             }
         }
 

@@ -4,11 +4,13 @@ mod change_list;
 mod changes;
 mod collect;
 mod config;
+mod diff_view;
 mod editor;
 mod image;
 mod overview;
 mod timeline;
 
+pub(crate) use diff_view::{DiffLayout, DiffWindowState};
 pub(crate) use editor::{open_file_with_editor, open_with_system};
 
 use crate::app::{OnezApp, RightTab};
@@ -25,8 +27,11 @@ pub(crate) const INSPECTOR_MIN_WIDTH: f32 = 260.0;
 pub(crate) const INSPECTOR_MAX_WIDTH: f32 = 760.0;
 pub(crate) const INSPECTOR_MIN_REST_WIDTH: f32 = 420.0;
 
-/// Default height of the pinned inline Diff preview under the Changes list.
-pub(crate) const CHANGES_PREVIEW_HEIGHT: f32 = 230.0;
+/// Sidebar width limits and default, in logical pixels.
+pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 220.0;
+pub(crate) const SIDEBAR_MAX_WIDTH: f32 = 520.0;
+pub(crate) const SIDEBAR_DEFAULT_WIDTH: f32 = 256.0;
+pub(crate) const SIDEBAR_MIN_REST_WIDTH: f32 = 640.0;
 
 /// Cached Changes summary for the current session transcript.
 pub(crate) struct ChangesCache {
@@ -39,26 +44,26 @@ pub(crate) struct ChangesCache {
 }
 
 #[derive(Clone)]
-struct ChangedTurn {
-    index: usize,
-    prompt: String,
-    files: Vec<ChangedFile>,
+pub(crate) struct ChangedTurn {
+    pub(super) index: usize,
+    pub(super) prompt: String,
+    pub(super) files: Vec<ChangedFile>,
 }
 
 #[derive(Clone)]
-struct ChangedFile {
-    path: String,
-    added: usize,
-    removed: usize,
-    kind: FileChangeKind,
-    running: bool,
-    has_success: bool,
-    old: String,
-    new: String,
-    existed_before: bool,
-    existed_after: bool,
+pub(crate) struct ChangedFile {
+    pub(super) path: String,
+    pub(super) added: usize,
+    pub(super) removed: usize,
+    pub(super) kind: FileChangeKind,
+    pub(super) running: bool,
+    pub(super) has_success: bool,
+    pub(super) old: String,
+    pub(super) new: String,
+    pub(super) existed_before: bool,
+    pub(super) existed_after: bool,
     /// Created by tooling during the run (scratch/verification output), hidden by default.
-    artifact: bool,
+    pub(super) artifact: bool,
 }
 
 impl Default for ChangedFile {
@@ -195,7 +200,15 @@ impl OnezApp {
         }
     }
 
-    fn ensure_changes_cache(&mut self) {
+    /// Target width of the left sidebar, before the window clamps it to leave room for the
+    /// conversation and the inspector.
+    pub(crate) fn sidebar_target_width(&self) -> f32 {
+        self.sidebar_width
+            .unwrap_or(SIDEBAR_DEFAULT_WIDTH)
+            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+    }
+
+    pub(crate) fn ensure_changes_cache(&mut self) {
         let session_id = self.session.as_ref().map(|session| session.id.clone());
         let message_count = self
             .session
@@ -264,7 +277,7 @@ fn card_style(t: &Theme) -> Style {
         .py(11)
 }
 
-fn hairline(ui: &mut Ui, t: &Theme) {
+pub(super) fn hairline(ui: &mut Ui, t: &Theme) {
     ui.container(Style::default().w_fill().h(1).bg(t.border))
         .children(|_| {});
 }
@@ -324,7 +337,7 @@ fn segmented_bar(ui: &mut Ui, height: f32, segments: &[(f64, Color)]) {
     });
 }
 
-fn hint(ui: &mut Ui, text: &str) {
+pub(super) fn hint(ui: &mut Ui, text: &str) {
     ui.text(text)
         .text_size(12.0)
         .muted()
@@ -345,7 +358,7 @@ fn inspector_ghost_button(ui: &mut Ui, label: &str) -> bool {
     resp.clicked()
 }
 
-fn inspector_outline_button(ui: &mut Ui, label: &str, disabled: bool) -> bool {
+pub(super) fn inspector_outline_button(ui: &mut Ui, label: &str, disabled: bool) -> bool {
     let resp = ui
         .button(label)
         .outline()
@@ -425,13 +438,13 @@ fn inspector_tab(
     resp.clicked()
 }
 
-fn file_basename(path: &str) -> String {
+pub(super) fn file_basename(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
 
 /// Shows files inside the workspace relative to it, so the list stays short even when the
 /// tool used an absolute path.
-fn workspace_relative(path: &str, workspace: &Path) -> String {
+pub(super) fn workspace_relative(path: &str, workspace: &Path) -> String {
     let ws = workspace.to_string_lossy();
     let prefix = ws.trim_end_matches(['/', '\\']);
     if prefix.is_empty() {

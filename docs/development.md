@@ -56,7 +56,7 @@ try {
 | [daemon/server.rs](../crates/onez-core/src/daemon/server.rs) | 入口创建服务与订阅中心。连接握手和订阅在 `transport.rs`，请求在 `requests.rs`，后台事件、轨迹与持久化在 `coordinator.rs`。 |
 | [app.rs](../crates/onez-desktop/src/app.rs) | `state.rs` 定义界面状态，`shell.rs` 管窗口与快捷键。`sessions.rs` 管切换和草稿，`runs.rs` 管发送、排队和分叉，`events.rs` 接收更新。模型、模式、工作区、附件和指令分别见 `models.rs`、`modes.rs`、`workspace.rs`、`images.rs`、`commands.rs`。 |
 | [chat.rs](../crates/onez-desktop/src/chat.rs) | 输入框和补全在 `composer.rs`，模型和预算控件在 `controls.rs`，排队卡片在 `queue.rs`。会话分组、回答和工具卡片分别在 `transcript.rs`、`turn.rs`、`process.rs`。 |
-| [inspector.rs](../crates/onez-desktop/src/inspector.rs) | `collect.rs` 计算文件变更，`change_list.rs` 从缓存筛选和分组，`changes.rs` 负责列表、预览和回滚操作。概览、轨迹、配置、图片和外部编辑器分别在 `overview.rs`、`timeline.rs`、`config.rs`、`image.rs`、`editor.rs`。 |
+| [inspector.rs](../crates/onez-desktop/src/inspector.rs) | `collect.rs` 计算文件变更，`change_list.rs` 从缓存筛选和分组，`changes.rs` 负责变更列表和回滚，`diff_view.rs` 实现独立的 Diff 窗口（左右/内联、折叠未变更、变更跳转、F7 关闭/重开）。概览、轨迹、配置、图片和外部编辑器分别在 `overview.rs`、`timeline.rs`、`config.rs`、`image.rs`、`editor.rs`。 |
 | [views.rs](../crates/onez-desktop/src/views.rs) | `skills.rs` 和 `memory_page.rs` 管技能与记忆，`preferences.rs` 管偏好和工作模式，`providers.rs` 管模型服务商，`services.rs` 管 MCP 和后台服务，`dialogs.rs` 管通用确认框。 |
 
 ## 追踪一条消息

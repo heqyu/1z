@@ -160,7 +160,8 @@ impl OnezApp {
                     }
                 }
                 self.changes_cache = None;
-                self.changes_preview = None;
+                self.changes_selected = None;
+                self.diff_view = None;
                 self.rolled_back_paths.clear();
                 self.pending_toast = Some(format!("已回退到运行前的快照，涉及 {count} 个文件"));
                 self.refresh_summaries();

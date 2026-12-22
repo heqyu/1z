@@ -2493,9 +2493,11 @@ fn inspector_changes_show_line_summary_and_open_diff() {
     let store = SessionStore::from_paths(&paths);
     let mut session = Session::new(&workspace);
     session.title = "Changes detail".into();
-    let before_write = "";
-    let after_write = "fn main() {\n    println!(\"hello\");\n}\n";
-    let after_edit = "fn main() {\n    println!(\"world\");\n}\n";
+    let after_write = "fn alpha() {\n    let a = 1;\n}\n\nfn beta() {\n    let b = 2;\n}\n\nfn gamma() {\n    let g = 3;\n}";
+    // `call_write` / `call_edit` cover different files so that the Changes list shows both a
+    // new file (A) and a modified file (M) with a readable unchanged middle section.
+    let before_edit = "header line\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nold value\nline 10\nline 11\nline 12\nline 13\nline 14\nsecond old\ntail 1\ntail 2";
+    let after_edit = "header line\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nnew value\nline 10\nline 11\nline 12\nline 13\nline 14\nsecond new\ntail 1\ntail 2";
     let mut first = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 1_000);
     first.stop_reason = StopReason::ToolUse;
     first.content = vec![
@@ -2504,7 +2506,7 @@ fn inspector_changes_show_line_summary_and_open_diff() {
             id: "call_write".into(),
             name: "write".into(),
             arguments: serde_json::json!({
-                "path": "src/app.rs",
+                "path": "src/new.rs",
                 "content": after_write
             }),
             thought_signature: None,
@@ -2517,7 +2519,7 @@ fn inspector_changes_show_line_summary_and_open_diff() {
             name: "edit".into(),
             arguments: serde_json::json!({
                 "path": "src/app.rs",
-                "edits": [{"oldText": "hello", "newText": "world"}]
+                "edits": [{"oldText": "old value", "newText": "new value"}, {"oldText": "second old", "newText": "second new"}]
             }),
             thought_signature: None,
             namespace: None,
@@ -2607,7 +2609,7 @@ fn inspector_changes_show_line_summary_and_open_diff() {
         &paths,
         &session.id,
         "call_edit",
-        Some(after_write),
+        Some(before_edit),
         Some(after_edit),
     )
     .unwrap();
@@ -2628,15 +2630,15 @@ fn inspector_changes_show_line_summary_and_open_diff() {
         .into_iter()
         .filter_map(|element| element.name().map(str::to_string))
         .collect();
-    // New file (write + edit) is summarized as a net addition: +3 -0 A (新增).
-    for expected in ["app.rs", "src", "+3", "-0", "A"] {
+    // New file (write) is summarized as a net addition: +11 -0 A (新增); the edited file is
+    // summarized as +1 -1 M (修改).
+    for expected in ["new.rs", "src", "+11", "-0", "A"] {
         assert!(
             labels.iter().any(|label| label == expected),
             "missing {expected:?} in inspector labels: {labels:?}"
         );
     }
-    // A session recorded without snapshots falls back to the tool arguments.
-    for expected in ["legacy.rs", "+1", "-1", "M"] {
+    for expected in ["app.rs", "+1", "-1", "M"] {
         assert!(
             labels.iter().any(|label| label == expected),
             "missing {expected:?} in inspector labels: {labels:?}"
@@ -2650,35 +2652,180 @@ fn inspector_changes_show_line_summary_and_open_diff() {
         harness.find(Role::Button, "重试").is_none(),
         "failed edits have no retry row"
     );
-    // The selected file is previewed inline with its diff and action buttons.
-    assert!(harness.find(Role::Button, "在编辑器打开").is_some());
-    assert!(harness.find(Role::Button, "回滚此文件").is_some());
+    // The selected file opens in the separate Diff window instead of an inline preview.
+    assert!(harness.find(Role::Button, "在编辑器打开").is_none());
     assert!(
-        labels
-            .iter()
-            .any(|label| label.contains("println!(\"world\")")),
-        "inline diff preview should show changed lines: {labels:?}"
+        harness.find(Role::Button, "回滚此文件").is_none(),
+        "diff actions live in the Diff window"
     );
     assert!(
-        harness.find(Role::Button, "打开 Diff").is_none(),
-        "the row itself is the preview target; there is no separate diff button"
+        !labels
+            .iter()
+            .any(|label| label.contains("let a = 10;")),
+        "the Changes list must not inline the diff content: {labels:?}"
+    );
+    assert!(harness.find(Role::Button, "打开 Diff").is_none());
+
+    // Clicking a row selects it and opens the separate Diff window.
+    let app_row = top_label(&harness, "app.rs");
+    let output = harness.click_at(app_row.center());
+    harness.frame();
+    let window = output
+        .open_windows
+        .last()
+        .expect("diff window opened")
+        .0;
+    assert_eq!(window, OnezApp::diff_window());
+    assert_eq!(harness.app.changes_selected.as_deref(), Some("t1:src/app.rs"));
+
+    let toggled = |harness: &Harness<OnezApp>| harness.app.diff_fold_unchanged;
+    let labels_of = |harness: &Harness<OnezApp>| -> Vec<String> {
+        harness
+            .all(Role::Label)
+            .into_iter()
+            .filter_map(|element| element.name().map(str::to_string))
+            .collect()
+    };
+    let context_line = "line 3";
+    let earlier_line = "line 6";
+    let changed_line = "new value";
+
+    // Folding is on by default: the untouched middle is hidden behind a fold bar.
+    harness.click_at(app_row.center());
+    harness.frame();
+    harness.ctx
+        .set_windows(window, &[cpui::Window::MAIN, window]);
+    harness.frame();
+    harness.frame();
+    assert!(toggled(&harness), "unchanged content starts folded");
+    let folded = labels_of(&harness);
+    assert!(
+        folded.iter().any(|label| label.contains("已折叠")),
+        "fold bar shows the hidden line count: {folded:?}"
+    );
+    assert!(
+        folded.iter().any(|label| label == earlier_line),
+        "context lines near the change remain visible"
+    );
+    assert!(
+        !folded.iter().any(|label| label == context_line),
+        "far unchanged lines are hidden while folded"
+    );
+    assert!(folded.iter().any(|label| label == changed_line));
+
+    // Expanding shows every line.
+    harness.click(Role::Button, "展开全部");
+    harness.frame();
+    harness.frame();
+    assert!(!toggled(&harness));
+    let expanded = labels_of(&harness);
+    assert!(
+        expanded.iter().any(|label| label == context_line),
+        "all unchanged lines return when expanded: {expanded:?}"
     );
 
-    // Clicking the row previews it; opening it in the editor writes the diff files.
-    let app_row = top_label(&harness, "app.rs");
-    harness.click_at(app_row.center());
+    // The fold bar itself expands the content too.
+    harness.click(Role::Button, "折叠未变更");
+    harness.frame();
+    harness.frame();
+    let fold_bar = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| {
+            element
+                .name()
+                .is_some_and(|name| name.contains("点击展开全部"))
+        })
+        .expect("folded marker is clickable");
+    harness.click_at(fold_bar.center());
+    harness.frame();
+    harness.frame();
+    assert!(!toggled(&harness), "clicking the fold bar expands everything");
+    assert!(labels_of(&harness)
+        .iter()
+        .any(|label| label == context_line));
+
+    // Inline layout interleaves removed and added lines; side-by-side lays out both columns.
+    harness.click(Role::RadioButton, "内联");
+    harness.frame();
+    harness.frame();
+    let inline = labels_of(&harness);
+    assert!(inline.iter().any(|label| label == "-"));
+    assert!(inline.iter().any(|label| label == "+"));
+    assert!(inline.iter().any(|label| label == "old value"));
+    assert!(inline.iter().any(|label| label == "new value"));
+    harness.click(Role::RadioButton, "左右");
+    harness.frame();
+    harness.frame();
+    assert!(labels_of(&harness)
+        .iter()
+        .any(|label| label == "old value"));
+    let old_label = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| element.name() == Some("old value"))
+        .expect("old side text");
+    let new_label = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| element.name() == Some("new value"))
+        .expect("new side text");
+    assert!(
+        old_label.rect().x < new_label.rect().x,
+        "side-by-side shows old lines left of new lines"
+    );
+
+    // Navigation moves through changed blocks and F7 closes the Diff window.
+    let position = |harness: &Harness<OnezApp>| -> String {
+        labels_of(harness)
+            .into_iter()
+            .find(|label| {
+                label.matches('/').count() == 1
+                    && label.chars().all(|ch| ch.is_ascii_digit() || ch == '/')
+            })
+            .unwrap_or_default()
+    };
+    harness.click(Role::Button, "下一处变更");
+    harness.frame();
+    let first = position(&harness);
+    assert!(first.starts_with("1/2"), "first hunk position: {first:?}");
+    harness.click(Role::Button, "下一处变更");
+    harness.frame();
+    let second = position(&harness);
+    assert!(second.starts_with("2/2"), "second hunk position: {second:?}");
+    harness.click(Role::Button, "下一处变更");
+    harness.frame();
+    assert!(position(&harness).starts_with("1/2"), "navigation wraps");
+    harness.click(Role::Button, "上一处变更");
+    harness.frame();
+    assert!(position(&harness).starts_with("2/2"), "previous wraps backwards");
+    let output = harness.key(cpui::Key::F7);
+    assert!(
+        output.close_window,
+        "F7 closes the Diff window"
+    );
+
+    // The editor action writes the diff files from the Diff window.
+    harness.ctx
+        .set_windows(window, &[cpui::Window::MAIN, window]);
+    harness.frame();
     harness.frame();
     harness.click(Role::Button, "在编辑器打开");
     harness.frame();
     let dir = onez_core::diff::open_dir(&paths, &session.id, "src/app.rs");
-    assert_eq!(fs::read_to_string(dir.join("old.txt")).unwrap(), before_write);
+    assert_eq!(fs::read_to_string(dir.join("old.txt")).unwrap(), before_edit);
     assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap(), after_edit);
     let patch = fs::read_to_string(dir.join("change.diff")).unwrap();
     assert!(patch.contains("--- src/app.rs"));
-    assert!(patch.contains("println!(\"world\")"));
+    assert!(patch.contains("old value"));
+    assert!(patch.contains("new value"));
 
+    // Back on the main window, selecting legacy.rs reloads the Diff window with that file.
+    harness.ctx.set_windows(cpui::Window::MAIN, &[cpui::Window::MAIN, window]);
+    harness.frame();
     let legacy_row = top_label(&harness, "legacy.rs");
     harness.click_at(legacy_row.center());
+    harness.ctx.set_windows(window, &[cpui::Window::MAIN, window]);
     harness.frame();
     harness.frame();
     harness.click(Role::Button, "在编辑器打开");
@@ -2687,13 +2834,32 @@ fn inspector_changes_show_line_summary_and_open_diff() {
     assert_eq!(fs::read_to_string(legacy_dir.join("old.txt")).unwrap(), "old line");
     assert_eq!(fs::read_to_string(legacy_dir.join("new.txt")).unwrap(), "new line");
 
-    // Double-clicking a row opens it in the editor directly.
-    fs::remove_file(dir.join("old.txt")).unwrap();
-    harness.double_click(Role::Label, "app.rs");
+    // Going back to the main window whose Changes list now has no Diff preview; selecting
+    // new.rs opens its own snapshot in the Diff window.
+    harness.ctx.set_windows(cpui::Window::MAIN, &[cpui::Window::MAIN, window]);
+    harness.frame();
+    let new_row = top_label(&harness, "new.rs");
+    harness.click_at(new_row.center());
+    harness.ctx.set_windows(window, &[cpui::Window::MAIN, window]);
+    harness.frame();
     harness.frame();
     assert!(
-        dir.join("old.txt").exists(),
-        "double-clicking the row should open the diff in the editor"
+        labels_of(&harness)
+            .iter()
+            .any(|label| label.contains("fn alpha()")),
+        "Diff window shows the new file's content"
+    );
+
+    // F7 on the main window reopens the Diff window for the selected file.
+    harness.ctx.set_windows(cpui::Window::MAIN, &[cpui::Window::MAIN, window]);
+    harness.frame();
+    let output = harness.key(cpui::Key::F7);
+    assert!(
+        output
+            .open_windows
+            .iter()
+            .any(|(opened, _)| *opened == window),
+        "F7 reopens the Diff window from the main window"
     );
     let _ = fs::remove_dir_all(root);
 }
@@ -2976,28 +3142,17 @@ fn inspector_changes_separate_turns_and_overall() {
     harness.frame();
     click_inspector_tab(&mut harness, "变更");
 
-    let preview_top = |harness: &Harness<OnezApp>| {
-        harness
-            .all(Role::Button)
-            .into_iter()
-            .filter(|button| button.name() == Some("在编辑器打开"))
-            .map(|button| button.rect().y)
-            .fold(f32::MAX, f32::min)
-    };
-    let rows = |harness: &Harness<OnezApp>| {
-        let limit = preview_top(harness) - 2.0;
+    let selected = |harness: &Harness<OnezApp>| {
         let mut rows: Vec<_> = harness
             .all(Role::Label)
             .into_iter()
-            .filter(|element| {
-                element.name() == Some("shared.rs") && element.rect().y < limit
-            })
+            .filter(|element| element.name() == Some("shared.rs"))
             .collect();
         rows.sort_by(|a, b| a.rect().y.total_cmp(&b.rect().y));
         rows
     };
     let count_name = |harness: &Harness<OnezApp>, name: &str| {
-        let file_rows = rows(harness);
+        let file_rows = selected(harness);
         let (Some(first), Some(last)) = (file_rows.first(), file_rows.last()) else {
             return 0;
         };
@@ -3031,7 +3186,7 @@ fn inspector_changes_separate_turns_and_overall() {
             .any(|element| element.name() == Some("second request")),
         "turn 2 prompt appears in its header"
     );
-    assert_eq!(rows(&harness).len(), 2, "one row per turn for the shared file");
+    assert_eq!(selected(&harness).len(), 2, "one row per turn for the shared file");
     assert_eq!(count_name(&harness, "+2"), 2, "turn 1: +2 -0, turn 2: +2 -1");
     assert_eq!(count_name(&harness, "-0"), 1);
     assert_eq!(count_name(&harness, "-1"), 1);
@@ -3042,15 +3197,17 @@ fn inspector_changes_separate_turns_and_overall() {
     harness.click_at(top_label(&harness, "第 1 轮").center());
     harness.frame();
     harness.frame();
-    assert_eq!(rows(&harness).len(), 1, "collapsed turn 1 hides its row");
+    assert_eq!(selected(&harness).len(), 1, "collapsed turn 1 hides its row");
     assert!(harness.find(Role::Label, "第 1 轮").is_some());
     harness.click_at(top_label(&harness, "第 1 轮").center());
     harness.frame();
     harness.frame();
-    assert_eq!(rows(&harness).len(), 2, "expanded turn 1 shows its row again");
+    assert_eq!(selected(&harness).len(), 2, "expanded turn 1 shows its row again");
 
-    // Turn 1 previews and opens its own before/after snapshots.
-    harness.click_at(rows(&harness)[0].center());
+    // Turn 1 selects and opens its own before/after snapshots in the Diff window.
+    harness.click_at(selected(&harness)[0].center());
+    harness.frame();
+    harness.ctx.set_windows(OnezApp::diff_window(), &[cpui::Window::MAIN, OnezApp::diff_window()]);
     harness.frame();
     harness.click(Role::Button, "在编辑器打开");
     harness.frame();
@@ -3058,9 +3215,12 @@ fn inspector_changes_separate_turns_and_overall() {
     assert_eq!(fs::read_to_string(dir.join("old.txt")).unwrap(), "");
     assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap(), turn1_new);
 
-    // Turn 2 previews and opens only that turn's modification.
-    harness.click_at(rows(&harness)[1].center());
+    // Turn 2 selects and opens only that turn's modification.
+    harness.ctx.set_windows(cpui::Window::MAIN, &[cpui::Window::MAIN, OnezApp::diff_window()]);
     harness.frame();
+    harness.click_at(selected(&harness)[1].center());
+    harness.frame();
+    harness.ctx.set_windows(OnezApp::diff_window(), &[cpui::Window::MAIN, OnezApp::diff_window()]);
     harness.frame();
     harness.click(Role::Button, "在编辑器打开");
     harness.frame();
@@ -3071,11 +3231,13 @@ fn inspector_changes_separate_turns_and_overall() {
     assert!(patch.contains("+three\n+four\n") || patch.contains("+three\n") && patch.contains("+four\n"));
 
     // Overall view aggregates the session into one net row (+3 -0 A).
+    harness.ctx.set_windows(cpui::Window::MAIN, &[cpui::Window::MAIN, OnezApp::diff_window()]);
+    harness.frame();
     harness.click(Role::RadioButton, "整体");
     harness.frame();
     harness.frame();
     assert!(harness.find(Role::Label, "第 1 轮").is_none());
-    assert_eq!(rows(&harness).len(), 1);
+    assert_eq!(selected(&harness).len(), 1);
     assert!(harness
         .all(Role::Label)
         .iter()
@@ -3085,7 +3247,9 @@ fn inspector_changes_separate_turns_and_overall() {
     assert_eq!(count_name(&harness, "M"), 0);
 
     // Overall opens the whole-session diff.
-    harness.click_at(rows(&harness)[0].center());
+    harness.click_at(selected(&harness)[0].center());
+    harness.frame();
+    harness.ctx.set_windows(OnezApp::diff_window(), &[cpui::Window::MAIN, OnezApp::diff_window()]);
     harness.frame();
     harness.click(Role::Button, "在编辑器打开");
     harness.frame();
@@ -3096,11 +3260,13 @@ fn inspector_changes_separate_turns_and_overall() {
         .contains("+four"));
 
     // Switching back restores the per-turn sections.
+    harness.ctx.set_windows(cpui::Window::MAIN, &[cpui::Window::MAIN, OnezApp::diff_window()]);
+    harness.frame();
     harness.click(Role::RadioButton, "按轮次");
     harness.frame();
     harness.frame();
     assert!(harness.find(Role::Label, "第 1 轮").is_some());
-    assert_eq!(rows(&harness).len(), 2);
+    assert_eq!(selected(&harness).len(), 2);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -3123,7 +3289,7 @@ fn changes_list_scrolls_under_fixed_preview_with_sticky_turns() {
             AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", timestamp + 50);
         assistant.stop_reason = StopReason::ToolUse;
         let mut results = Vec::new();
-        for file_index in 0..10 {
+        for file_index in 0..14 {
             timestamp += 100;
             let name = format!("t{turn_index}_{file_index}.rs");
             let target = workspace.join(&name);
@@ -3172,25 +3338,13 @@ fn changes_list_scrolls_under_fixed_preview_with_sticky_turns() {
     let mut harness = Harness::with(Setup::new().size(1280, 900), app);
     harness.frame();
     click_inspector_tab(&mut harness, "变更");
-    let preview_button = |harness: &Harness<OnezApp>| {
-        harness
-            .get(Role::Button, "在编辑器打开")
-            .rect()
-            .y
-    };
     let row_y = |harness: &Harness<OnezApp>, name: &str| top_label(harness, name).rect().y;
-    let preview_before = preview_button(&harness);
     let row_before = row_y(&harness, "t1_0.rs");
     let scroll_y = top_label(&harness, "第 1 轮").rect().y + 80.0;
 
     harness.scroll_at((1150.0, scroll_y), 0.0, 180.0);
     harness.frame();
     harness.frame();
-    assert_eq!(
-        preview_button(&harness),
-        preview_before,
-        "inline preview must stay fixed while the list scrolls"
-    );
     assert!(
         row_y(&harness, "t1_0.rs") < row_before - 20.0,
         "file rows should scroll inside the list"
@@ -3203,7 +3357,7 @@ fn changes_list_scrolls_under_fixed_preview_with_sticky_turns() {
         .find(|element| {
             element.name() == Some("第 1 轮")
                 && element.rect().y > 120.0
-                && element.rect().y < preview_before - 100.0
+                && element.rect().y < 400.0
         })
         .expect("turn 1 header should stick while scrolling");
     harness.click_at(pinned.center());
@@ -3228,31 +3382,6 @@ fn changes_list_scrolls_under_fixed_preview_with_sticky_turns() {
     assert!(
         labels.iter().any(|label| label == "t2_0.rs"),
         "turn 2 rows should stay visible: {labels:?}"
-    );
-
-    // The divider above the preview resizes the fixed preview area.
-    let preview_before = preview_button(&harness);
-    let height_before = harness.app.changes_preview_height;
-    let splitter = harness
-        .all(Role::Splitter)
-        .into_iter()
-        .find(|splitter| {
-            let rect = splitter.rect();
-            rect.w > rect.h
-        })
-        .expect("the changes list/preview divider is a horizontal splitter");
-    let center = splitter.center();
-    harness.drag_at(center, (center.0, center.1 - 50.0));
-    harness.frame();
-    assert!(
-        harness.app.changes_preview_height > height_before + 10.0,
-        "dragging the divider up should grow the preview: {} -> {}",
-        height_before,
-        harness.app.changes_preview_height
-    );
-    assert!(
-        preview_button(&harness) < preview_before - 10.0,
-        "preview should start higher after growing"
     );
     let _ = fs::remove_dir_all(root);
 }
@@ -3411,19 +3540,28 @@ fn changes_rollback_only_applies_to_the_latest_turn() {
     click_inspector_tab(&mut harness, "变更");
     assert!(harness.find(Role::Button, "回滚本轮改动").is_some());
     assert!(harness.find(Role::Button, "回滚全部").is_none());
-    // The first file belongs to turn 1: its preview has no rollback action.
+    // The first file belongs to turn 1: its Diff window has no rollback action.
     harness.click_at(top_label(&harness, "a.rs").center());
+    harness.frame();
+    let diff_window = OnezApp::diff_window();
+    harness.ctx.set_windows(diff_window, &[cpui::Window::MAIN, diff_window]);
     harness.frame();
     harness.frame();
     assert!(
         harness.find(Role::Button, "回滚此文件").is_none(),
-        "older turn preview must not offer rollback"
+        "older turn diff must not offer rollback"
     );
-    // Turn 2 is the current turn and can be rolled back as a whole.
+    // Turn 2 is the current turn and can be rolled back from its Diff window.
+    harness.ctx.set_windows(cpui::Window::MAIN, &[cpui::Window::MAIN, diff_window]);
+    harness.frame();
     harness.click_at(top_label(&harness, "b.rs").center());
+    harness.frame();
+    harness.ctx.set_windows(diff_window, &[cpui::Window::MAIN, diff_window]);
     harness.frame();
     harness.frame();
     assert!(harness.find(Role::Button, "回滚此文件").is_some());
+    harness.ctx.set_windows(cpui::Window::MAIN, &[cpui::Window::MAIN, diff_window]);
+    harness.frame();
     harness.click(Role::Button, "回滚本轮改动");
     harness.frame();
     assert_eq!(fs::read_to_string(&b).unwrap(), "b old\n");
@@ -3855,6 +3993,68 @@ fn interrupted_session_is_repaired_and_shows_a_notice() {
 }
 
 #[test]
+fn sidebar_divider_drags_and_remembers_width() {
+    let (root, paths) = setup("sidebar-resize", true);
+    let mut harness = Harness::with(
+        Setup::new().size(1280, 820),
+        OnezApp::new(paths.clone()),
+    );
+    harness.frame();
+    assert!(harness.app.sidebar_width.is_none());
+    let splitter = harness
+        .all(Role::Splitter)
+        .into_iter()
+        .next()
+        .expect("the sidebar divider is the first resizable splitter");
+    let center = splitter.center();
+
+    // Dragging the divider right widens the sidebar.
+    harness.drag_at(center, (center.0 + 80.0, center.1));
+    harness.frame();
+    let widened = harness
+        .app
+        .sidebar_width
+        .expect("dragging records an explicit sidebar width");
+    assert!(
+        (widened - 336.0).abs() < 4.0,
+        "expected about 336px after dragging 80px right from the default, got {widened}"
+    );
+    let saved = AppConfig::load_or_default(&paths);
+    assert_eq!(saved.sidebar_width, Some(widened.round() as u32));
+
+    // Dragging far left stops at the minimum width.
+    let splitter = harness
+        .all(Role::Splitter)
+        .into_iter()
+        .next()
+        .expect("splitter remains after resizing");
+    let center = splitter.center();
+    harness.drag_at(center, (center.0 - 600.0, center.1));
+    harness.frame();
+    let narrowed = harness.app.sidebar_width.unwrap();
+    assert!(
+        (narrowed - 220.0).abs() < 0.5,
+        "expected the sidebar to clamp at 220px, got {narrowed}"
+    );
+
+    // Dragging far right stops at the maximum width while leaving the conversation room.
+    let splitter = harness
+        .all(Role::Splitter)
+        .into_iter()
+        .next()
+        .expect("splitter remains after resizing");
+    let center = splitter.center();
+    harness.drag_at(center, (center.0 + 1200.0, center.1));
+    harness.frame();
+    let widened = harness.app.sidebar_width.unwrap();
+    assert!(
+        (widened - 520.0).abs() < 0.5,
+        "expected the sidebar to clamp at 520px, got {widened}"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn inspector_divider_drags_and_remembers_width() {
     let (root, paths) = setup("inspector-resize", true);
     let mut harness = Harness::with(
@@ -3866,7 +4066,7 @@ fn inspector_divider_drags_and_remembers_width() {
     let splitter = harness
         .all(Role::Splitter)
         .into_iter()
-        .next()
+        .last()
         .expect("the inspector divider is a resizable splitter");
     let center = splitter.center();
 
@@ -3888,7 +4088,7 @@ fn inspector_divider_drags_and_remembers_width() {
     let splitter = harness
         .all(Role::Splitter)
         .into_iter()
-        .next()
+        .last()
         .expect("splitter remains after resizing");
     let center = splitter.center();
     harness.drag_at(center, (center.0 + 600.0, center.1));
@@ -4731,12 +4931,19 @@ fn changes_inline_preview_accepts_and_rolls_back_files() {
     harness.frame();
     click_inspector_tab(&mut harness, "变更");
     harness.frame();
-    assert!(harness.find(Role::Button, "回滚此文件").is_some());
+    assert!(harness.find(Role::Button, "回滚此文件").is_none());
     assert!(
         harness.find(Role::Button, "接受 1 项").is_none(),
         "batch accept is gone; changes are always applied"
     );
 
+    harness.click_at(top_label(&harness, "demo.rs").center());
+    harness.frame();
+    let diff_window = OnezApp::diff_window();
+    harness.ctx.set_windows(diff_window, &[cpui::Window::MAIN, diff_window]);
+    harness.frame();
+    harness.frame();
+    assert!(harness.find(Role::Button, "回滚此文件").is_some());
     harness.click(Role::Button, "回滚此文件");
     harness.frame();
     assert_eq!(fs::read_to_string(&target).unwrap(), "old line\n");

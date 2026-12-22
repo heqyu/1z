@@ -92,7 +92,7 @@ impl OnezApp {
         let bg = theme::sidebar_bg(&t);
         let mut chosen_preset: Option<PresetLevel> = None;
 
-        ui.container(Style::column().w(256).h_fill().bg(bg)).children(|ui| {
+        ui.container(Style::column().w_fill().h_fill().bg(bg)).children(|ui| {
             // Header: brand + actions.
             ui.row()
                 .w_fill()

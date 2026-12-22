@@ -66,18 +66,26 @@ pub struct OnezApp {
     pub prompt_sections_expanded: HashSet<String>,
     /// Whether the Overview task-progress card shows every todo item when there are more than 6.
     pub todos_expanded: bool,
-    /// File previewed in the inline diff viewer.
-    pub changes_preview: Option<String>,
+    /// Selected file in the Changes list; the diff itself opens in the separate Diff window.
+    pub changes_selected: Option<String>,
     /// Files restored by the rollback action; hidden from the changes list until new edits.
     pub rolled_back_paths: HashSet<String>,
     /// Turn indices collapsed in the Changes tab's per-turn list.
     pub changes_collapsed_turns: HashSet<usize>,
-    /// Height of the fixed inline Diff preview in the Changes tab; user-adjustable via divider.
-    pub changes_preview_height: f32,
     /// Row rectangles of the Changes list from the last frame, used to reveal hover actions.
     pub(crate) changes_row_rects: HashMap<String, Rect>,
+    /// Content of the separate Diff window, when it has shown a file.
+    pub(crate) diff_view: Option<crate::inspector::DiffWindowState>,
+    /// Layout chosen for the Diff window: side-by-side or inline.
+    pub diff_layout: crate::inspector::DiffLayout,
+    /// Whether unchanged content is folded in the Diff window.
+    pub diff_fold_unchanged: bool,
     pub sidebar_collapsed: bool,
     pub inspector_open: bool,
+    /// User-chosen left sidebar width; `None` uses the default width.
+    pub sidebar_width: Option<f32>,
+    /// Set while a divider drag changes `sidebar_width`, persisted once the pointer is released.
+    pub sidebar_width_dirty: bool,
     /// User-chosen right inspector width; `None` uses the per-tab default width.
     pub inspector_width: Option<f32>,
     /// Set while a divider drag changes `inspector_width`, persisted once the pointer is released.
@@ -412,6 +420,7 @@ impl OnezApp {
         expanded_ws.insert(workspace.to_string_lossy().to_string());
 
         let inspector_width = config.inspector_width.map(|width| width as f32);
+        let sidebar_width = config.sidebar_width.map(|width| width as f32);
         let draft_key = session
             .as_ref()
             .map(|session| session.id.clone())
@@ -437,13 +446,17 @@ impl OnezApp {
             show_process_artifacts: false,
             prompt_sections_expanded: HashSet::new(),
             todos_expanded: false,
-            changes_preview: None,
+            changes_selected: None,
             rolled_back_paths: HashSet::new(),
             changes_collapsed_turns: HashSet::new(),
-            changes_preview_height: crate::inspector::CHANGES_PREVIEW_HEIGHT,
             changes_row_rects: HashMap::new(),
+            diff_view: None,
+            diff_layout: crate::inspector::DiffLayout::SideBySide,
+            diff_fold_unchanged: true,
             sidebar_collapsed: false,
             inspector_open: true,
+            sidebar_width,
+            sidebar_width_dirty: false,
             inspector_width,
             inspector_width_dirty: false,
             changes_cache: None,
