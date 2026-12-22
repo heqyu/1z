@@ -12,7 +12,7 @@
 
 - 模式 ID 在会话、配置与协议中序列化为小写字符串。
 - 菜单顺序固定为：人机协作、PTC、空白（`WorkMode::MENU_ORDER`）。
-- “全部内置工具”指 `read`、`write`、`edit`、shell（Windows 有 fastsh 时为 `fastsh`，否则 `bash` + `powershell`；其他平台为 `bash`）、`web_search`、`todo_write`、`memory_read` / `memory_write` / `memory_delete` / `memory_list`；只读子智能体 `subagent` 仅在 `collab` 启用（`WorkMode::uses_subagent`）。
+- “全部内置工具”指 `read`、`write`、`edit`、shell（Windows 有 fastsh 时为 `fastsh`，否则 `bash` + `powershell`；其他平台为 `bash`）、`todo_write`、`memory_read` / `memory_write` / `memory_delete` / `memory_list`；只读子智能体 `subagent` 仅在 `collab` 启用（`WorkMode::uses_subagent`）。`web_search` 的实现仍保留在 `tools.rs`，当前不注册给主智能体或子智能体。
 - `blank` 保留除 `subagent` 外的完整工具集与 MCP，使它与 `collab` 的差别是系统提示词与不注册带引导提示词的 `subagent`。
 - 会话一旦开始对话（已有消息或正在运行），工作模式即锁定，与工作区行为一致（`can_switch_to` 仅允许 `self == target`）。
 - `blank` 不使用系统提示词（`uses_prompt` 为 false）；`ptc` 不连接 MCP（`uses_mcp` 为 false）；仅 `ptc` 在运行前打工作区快照（`takes_checkpoint` 为 true）；仅 `collab` 注册只读子智能体（`uses_subagent` 为 true）。
@@ -70,7 +70,7 @@ PTC 没有记忆工具，记忆以磁盘上的 Markdown 文件呈现：段落说
 `agent::build_tools(paths, workspace, notify, session_id, mode, subagent_runtime)` 按模式返回工具：
 
 - `ptc`：只返回一个 shell 工具。Windows 上优先 `fastsh`（已安装时），否则 Git Bash 的 `bash`，都没有时为 `powershell`；非 Windows 为 `bash`。名称由 `ptc_shell_tool_name` 给出，与提示词、token 预估共用。
-- `collab`：`read`、`write`、`edit`、shell、`web_search`、`todo_write`、四个记忆工具、`subagent`；再连接已启用的 MCP 工具。`subagent_runtime` 为 `Some` 时使用真实运行时，`None` 时返回仅含相同 schema 的 `schema_only` 实例供 token 估算。
+- `collab`：`read`、`write`、`edit`、shell、`todo_write`、四个记忆工具、`subagent`；再连接已启用的 MCP 工具。`subagent_runtime` 为 `Some` 时使用真实运行时，`None` 时返回仅含相同 schema 的 `schema_only` 实例供 token 估算。
 - `blank`：与 `collab` 相同但**不注册** `subagent`（仍连接已启用的 MCP 工具）。
 - PTC 不连接任何 MCP 服务，`DisabledMcps` 等会话设置不生效。
 - `active_tool_names_for(mode)` 给出当前模式实际的工具名列表，用于提示词预览与 token 估算。
@@ -79,7 +79,7 @@ PTC 没有记忆工具，记忆以磁盘上的 Markdown 文件呈现：段落说
 
 - 仅在 `collab` 启用，模型可把大范围代码探索（`kind: "explore"`，默认）或独立审阅（`kind: "review"`）委派给一次性隔离上下文的子智能体；同一轮可并行派发多个，单轮并发上限 4（`SUBAGENT_CONCURRENCY`）。
 - `kind: "review"` 优先使用 `~/.1z/config.json` 中 `subagent.review`（桌面「设置 → 模型 → 代码审查子智能体」）配置的固定模型与思考强度；未配置或模型/凭证不可用时自动回退到父会话当前模型。
-- 子智能体只注册 `read`、平台 shell 工具和（仅 `explore`）`web_search`；绝不注册 `write`、`edit`、`todo_write`、记忆工具、MCP 或 `subagent` 自身（严格单层）。
+- 子智能体只注册 `read` 和平台 shell 工具；绝不注册 `write`、`edit`、`todo_write`、记忆工具、MCP、`web_search` 或 `subagent` 自身（严格单层）。
 - 子任务提示词按 `~/.1z/subagents/<kind>.md` → 仓库 `prompts/subagents/<kind>.md` → 内置模板加载，支持 `{{workspace}}` / `{{shell_tool}}` / `{{date}}` 占位符；`review` 还会读取当前工作区的 `<workspace>/.1z/review.md` 注入到 `{{review_rules}}`（缺失占位符时追加末尾），内置 `general` / `game-lua` 规则模板并支持 `~/.1z/subagents/review-templates/*.md` 自定义模板，可在右侧「配置」页一键加载或编辑。
 - shell 只读硬拦截（`validate_readonly_shell_command`）拒绝输出重定向、命令替换/子 shell、写删命令、原地编辑、构建/脚本执行器与非白名单命令。
 - 子任务仅限制轮次上限（500，不限制工具调用次数），并受兜底超时（20m / 1200s）与子上下文预算（不超过 200K）约束；轮次上限软停允许最后一轮总结，父任务中止/超时会级联取消并中止子任务；每次调用结果以 JSONL 追加记录到 `~/.1z/subagent-runs.jsonl`（含 `turns`、`tool_calls`、Token、耗时与 `outcome`）。

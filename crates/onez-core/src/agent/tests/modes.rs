@@ -60,10 +60,16 @@ fn ptc_exposes_one_shell_tool_and_no_mcp_section() {
     assert!(collab_tools
         .iter()
         .any(|tool| tool.schema().name == "subagent"));
+    assert!(!collab_tools
+        .iter()
+        .any(|tool| tool.schema().name == "web_search"));
     let blank_tools = build_tools(&paths, &workspace, &notify, "s-blank", WorkMode::Blank, None);
     assert!(!blank_tools
         .iter()
         .any(|tool| tool.schema().name == "subagent"));
+    assert!(!blank_tools
+        .iter()
+        .any(|tool| tool.schema().name == "web_search"));
 
     let servers = vec!["docs".to_string()];
     let ptc_prompt = assemble_system_prompt_with(

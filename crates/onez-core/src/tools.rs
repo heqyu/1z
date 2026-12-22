@@ -7,7 +7,8 @@
 //! [fastsh](https://github.com/) command runner on Windows, replacing the slower
 //! bash/powershell subprocess tools there when available.
 //! `web_search` queries an external search API for up-to-date information when one is
-//! configured through environment variables.
+//! configured through environment variables. The implementation is retained, but the tool is
+//! currently not registered with agents.
 
 use std::path::PathBuf;
 use std::process::Stdio;

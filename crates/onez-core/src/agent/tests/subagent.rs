@@ -251,7 +251,7 @@ fn subagent_tools_are_read_only_and_cannot_recurse() {
     let tools = seen_tools.lock().unwrap().first().cloned().unwrap();
     assert!(tools.contains(&"read".to_string()));
     assert!(tools.contains(&shell_tool));
-    assert!(tools.contains(&"web_search".to_string()));
+    assert!(!tools.contains(&"web_search".to_string()));
     for forbidden in [
         "write",
         "edit",

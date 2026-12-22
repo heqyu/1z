@@ -1,5 +1,5 @@
 //! Read-only subagent tool: delegates isolated exploration and review work to a child agent
-//! that only sees `read`, a read-only shell and (for exploration) `web_search`.
+//! that only sees `read` and a read-only shell.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -544,10 +544,7 @@ async fn execute_subagent(
         image_processor: Some(Arc::new(crate::image::OriginalImageProcessor)),
         ..rpi_tools::ReadToolOptions::default()
     };
-    let mut tools: Vec<Arc<dyn AgentTool>> = vec![create_read_tool(&ctx, Some(read_options)), shell_tool];
-    if kind == SubagentKind::Explore {
-        tools.push(Arc::new(crate::tools::WebSearchTool::new()));
-    }
+    let tools: Vec<Arc<dyn AgentTool>> = vec![create_read_tool(&ctx, Some(read_options)), shell_tool];
     let template = load_subagent_template(&runtime.paths, kind);
     let review_rules = (kind == SubagentKind::Review)
         .then(|| load_project_review_rules(&runtime.workspace))
