@@ -285,6 +285,36 @@ impl OnezApp {
                 }
             }
         }
+        if let Some((scope, name, title)) = self.pending_delete_memory.clone() {
+            let key = ("delete_memory", name.clone());
+            if ui.dialog_dismissed(&key) {
+                self.pending_delete_memory = None;
+            } else {
+                if !ui.is_dialog_open(&key) {
+                    ui.open_dialog(&key);
+                }
+                let confirmed = ui
+                    .alert_dialog(&key, format!("删除记忆「{title}」？"))
+                    .description("将删除主题文件，并同步移除 MEMORY.md 中的索引行。")
+                    .confirm("删除")
+                    .danger()
+                    .confirmed();
+                if confirmed {
+                    self.pending_delete_memory = None;
+                    let dir = onez_core::memory::memory_dir_for(&self.paths, &self.workspace, scope);
+                    match onez_core::memory::delete_memory(&dir, &name) {
+                        Ok(_) => {
+                            if self.selected_memory.as_deref() == Some(name.as_str()) {
+                                self.selected_memory = None;
+                            }
+                            self.reload_context();
+                            self.pending_toast = Some("记忆已删除".into());
+                        }
+                        Err(err) => self.pending_toast = Some(err),
+                    }
+                }
+            }
+        }
         if let Some(id) = self.pending_delete_provider.clone() {
             let key = ("delete_provider", id.clone());
             if ui.dialog_dismissed(&key) {

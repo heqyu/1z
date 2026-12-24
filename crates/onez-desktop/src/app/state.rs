@@ -6,7 +6,7 @@ use onez_core::checkpoint::CheckpointFile;
 use onez_core::commands::BuiltinCommand;
 use onez_core::config::{PresetLevel, ProviderForm};
 use onez_core::daemon::DaemonSnapshot;
-use onez_core::skills::{Skill, SkillScope};
+use onez_core::skills::Skill;
 use onez_core::types::{AgentMessage, AssistantMessage, Content, ImageContent};
 use onez_core::ThinkingLevel;
 use std::collections::{HashMap, VecDeque};
@@ -29,6 +29,24 @@ impl Page {
             Page::Settings => "设置",
         }
     }
+}
+
+/// Scope filter on the Skills page list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SkillListFilter {
+    #[default]
+    All,
+    Project,
+    User,
+}
+
+/// Top-level tabs on the Memory page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MemoryPageTab {
+    User,
+    #[default]
+    Project,
+    Instructions,
 }
 
 /// Sections of the split-pane Settings page.
@@ -535,11 +553,10 @@ pub struct McpProbeEntry {
     pub state: McpProbeState,
 }
 
-/// Form state of the skill editor dialog.
+/// Form state of the skill editor dialog (only existing skills can be edited).
 #[derive(Debug, Clone)]
 pub struct SkillForm {
-    pub editing: Option<Skill>,
-    pub scope: SkillScope,
+    pub skill: Skill,
     pub name: String,
     pub description: String,
     pub instructions: String,

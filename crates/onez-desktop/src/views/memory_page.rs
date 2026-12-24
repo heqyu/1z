@@ -1,307 +1,531 @@
-//! Project and user memory cards and editing controls.
+//! Project and user memory, plus standing instruction files.
 
-use crate::app::OnezApp;
+use crate::app::{MemoryPageTab, OnezApp};
+use crate::markdown_view::render_markdown;
 use crate::theme;
 use crate::widgets;
-use cpui::{IconName, Style, Theme, Ui};
-use onez_core::memory::{self, MemoryFile};
+use cpui::{Style, Ui};
+use onez_core::memory::{self, MemoryFile, MemoryScope};
 use onez_core::paths::display_path;
-use onez_core::util;
+use std::path::PathBuf;
 
-#[derive(Default)]
-struct MemoryCardOutcome {
-    add: bool,
-    remove: Option<String>,
+struct InstructionItem {
+    key: &'static str,
+    label: String,
+    path: PathBuf,
+    content: Option<String>,
+    hint: &'static str,
+}
+
+fn memory_kind_label(kind: Option<&str>) -> Option<String> {
+    let kind = kind?.trim();
+    if kind.is_empty() {
+        return None;
+    }
+    Some(
+        match kind {
+            "feedback" => "反馈",
+            "project" => "约定",
+            "reference" => "参考",
+            "user" => "偏好",
+            "note" => "笔记",
+            other => other,
+        }
+        .to_string(),
+    )
+}
+
+fn memory_matches(file: &MemoryFile, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let query = query.to_lowercase();
+    file.title.to_lowercase().contains(&query)
+        || file.name.to_lowercase().contains(&query)
+        || file.description.to_lowercase().contains(&query)
+        || file
+            .kind
+            .as_deref()
+            .is_some_and(|kind| kind.to_lowercase().contains(&query))
 }
 
 impl OnezApp {
     pub(crate) fn memory_page(&mut self, ui: &mut Ui) {
         let t = ui.theme();
-        let context = self.context.clone();
-        let user_files = context.memory.user_files.clone();
-        let project_files = context.memory.project_files.clone();
-        let user_index = context.memory.user_index.clone();
-        let project_index = context.memory.project_index.clone();
-        let context_files = context.context_files.clone();
-        let user_dir = context.memory.user_dir.clone();
-        let project_dir = context.memory.project_dir.clone();
-        let workspace = self.workspace.clone();
+        let user_files = self.context.memory.user_files.clone();
+        let project_files = self.context.memory.project_files.clone();
+        let user_index = self.context.memory.user_index.clone();
+        let project_index = self.context.memory.project_index.clone();
+        let user_dir = self.context.memory.user_dir.clone();
+        let project_dir = self.context.memory.project_dir.clone();
+        let instructions = self.instruction_items();
+        let query = self.memory_query.trim().to_string();
+        let tab = self.memory_tab;
 
         let mut reload = false;
         let mut toast: Option<String> = None;
-        let mut user_outcome = MemoryCardOutcome::default();
-        let mut project_outcome = MemoryCardOutcome::default();
+        let mut open_path: Option<PathBuf> = None;
         let mut input_user = std::mem::take(&mut self.memory_input_user);
         let mut input_project = std::mem::take(&mut self.memory_input_project);
 
-        ui.scroll().fill().children(|ui| {
-            ui.row().w_fill().justify_center().px(24).py(22).children(|ui| {
-                ui.column().w_fill().max_w(880).gap(16).children(|ui| {
-                    ui.row().w_fill().justify_between().items_center().children(|ui| {
-                        widgets::section_title(
-                            ui,
-                            "记忆",
-                            Some("CodeBuddy 风格记忆：每级记忆是一个目录，含 MEMORY.md 索引与带 frontmatter 的主题文件。系统提示词只注入索引（有长度上限），智能体通过 memory_read / memory_write / memory_delete / memory_list 按需读写与维护。"),
+        let topic_files = match tab {
+            MemoryPageTab::User => user_files.clone(),
+            MemoryPageTab::Project => project_files.clone(),
+            MemoryPageTab::Instructions => Vec::new(),
+        };
+        let visible_files: Vec<MemoryFile> = topic_files
+            .iter()
+            .filter(|file| memory_matches(file, &query))
+            .cloned()
+            .collect();
+        if tab != MemoryPageTab::Instructions
+            && self
+                .selected_memory
+                .as_ref()
+                .is_none_or(|name| !visible_files.iter().any(|file| file.name == *name))
+        {
+            self.selected_memory = visible_files.first().map(|file| file.name.clone());
+        }
+        if tab == MemoryPageTab::Instructions
+            && self
+                .selected_instruction
+                .as_ref()
+                .is_none_or(|key| !instructions.iter().any(|item| item.key == key))
+        {
+            self.selected_instruction = Some("user".into());
+        }
+        let selected_file = self.selected_memory.clone().and_then(|name| {
+            visible_files
+                .iter()
+                .find(|file| file.name == name)
+                .cloned()
+        });
+        let selected_instruction = self.selected_instruction.clone().and_then(|key| {
+            instructions
+                .iter()
+                .find(|item| item.key == key)
+                .map(|item| InstructionItem {
+                    key: item.key,
+                    label: item.label.clone(),
+                    path: item.path.clone(),
+                    content: item.content.clone(),
+                    hint: item.hint,
+                })
+        });
+        let memory_dir = match tab {
+            MemoryPageTab::User => user_dir.clone(),
+            MemoryPageTab::Project => project_dir.clone(),
+            MemoryPageTab::Instructions => PathBuf::new(),
+        };
+        let index = match tab {
+            MemoryPageTab::User => user_index,
+            MemoryPageTab::Project => project_index,
+            MemoryPageTab::Instructions => String::new(),
+        };
+        let add_enabled = match tab {
+            MemoryPageTab::User => true,
+            MemoryPageTab::Project => self.workspace.is_dir(),
+            MemoryPageTab::Instructions => false,
+        };
+
+        ui.column().fill().px(24).py(18).gap(12).children(|ui| {
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                widgets::section_title(
+                    ui,
+                    "记忆",
+                    Some("主题记忆按需读取。用户级和项目级 AGENTS.md 会自动注入系统提示词。"),
+                );
+                ui.row().gap(6).items_center().children(|ui| {
+                    if ui
+                        .button("刷新")
+                        .icon(cpui::IconName::Refresh)
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        reload = true;
+                    }
+                    if ui.button("打开目录").outline().small().clicked() {
+                        open_path = Some(match tab {
+                            MemoryPageTab::User => user_dir.clone(),
+                            MemoryPageTab::Project => project_dir.clone(),
+                            MemoryPageTab::Instructions => self.paths.home.clone(),
+                        });
+                    }
+                });
+            });
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.segmented(&mut self.memory_tab)
+                    .small()
+                    .aria_label("记忆分类")
+                    .children(|group| {
+                        group.item(
+                            MemoryPageTab::User,
+                            format!("用户记忆 {}", user_files.len()),
                         );
-                        if ui
-                            .button("刷新")
-                            .icon(IconName::Refresh)
-                            .outline()
-                            .small()
-                            .clicked()
-                        {
-                            reload = true;
+                        group.item(
+                            MemoryPageTab::Project,
+                            format!("项目记忆 {}", project_files.len()),
+                        );
+                        group.item(MemoryPageTab::Instructions, "指令 2");
+                    });
+                if tab != MemoryPageTab::Instructions {
+                    ui.text_input(&mut self.memory_query)
+                        .placeholder("搜索标题、描述或文件名")
+                        .aria_label("搜索记忆")
+                        .w_fill()
+                        .small();
+                }
+            });
+            ui.row().w_fill().fill().gap(12).children(|ui| {
+                ui.container(
+                    Style::column()
+                        .w(320)
+                        .h_fill()
+                        .bg(t.surface)
+                        .border(1, t.border)
+                        .rounded(12),
+                )
+                .children(|ui| {
+                    ui.scroll().fill().children(|ui| {
+                        if tab == MemoryPageTab::Instructions {
+                            ui.container(Style::row().w_fill().px(12).pt(10).pb(4))
+                                .children(|ui| {
+                                    ui.text("指令文件").text_size(12.0).muted();
+                                    ui.spacer();
+                                    ui.text("只读，自动注入").text_size(12.0).muted();
+                                });
+                            for item in &instructions {
+                                let selected_row = self
+                                    .selected_instruction
+                                    .as_deref()
+                                    .is_some_and(|key| key == item.key);
+                                let resp =
+                                    widgets::clickable_row_sized(ui, selected_row, 34.0, |ui| {
+                                        ui.text(&item.label)
+                                            .text_sm()
+                                            .font_medium()
+                                            .w_fill()
+                                            .truncate();
+                                        widgets::tag(
+                                            ui,
+                                            if item.key == "user" { "用户" } else { "项目" },
+                                            t.muted_foreground,
+                                        );
+                                    });
+                                if resp.clicked() {
+                                    self.selected_instruction = Some(item.key.to_string());
+                                }
+                            }
+                        } else {
+                            let title = match tab {
+                                MemoryPageTab::User => "用户记忆".to_string(),
+                                MemoryPageTab::Project => {
+                                    format!("项目记忆 · {}", self.workspace_name())
+                                }
+                                MemoryPageTab::Instructions => String::new(),
+                            };
+                            ui.container(Style::row().w_fill().px(12).pt(10).pb(4))
+                                .children(|ui| {
+                                    ui.text(title).text_size(12.0).muted();
+                                    ui.spacer();
+                                    ui.text(format!("{} 个文件", visible_files.len()))
+                                        .text_size(12.0)
+                                        .muted();
+                                });
+                            if visible_files.is_empty() {
+                                ui.container(Style::column().w_fill().px(12).py(12))
+                                    .children(|ui| {
+                                        ui.text(if topic_files.is_empty() {
+                                            "还没有内容。"
+                                        } else {
+                                            "没有匹配的记忆。"
+                                        })
+                                        .text_sm()
+                                        .muted();
+                                    });
+                            }
+                            for file in &visible_files {
+                                let selected_row = selected_file
+                                    .as_ref()
+                                    .is_some_and(|current| current.name == file.name);
+                                let resp =
+                                    widgets::clickable_row_sized(ui, selected_row, 34.0, |ui| {
+                                        ui.text(&file.title)
+                                            .text_sm()
+                                            .font_medium()
+                                            .w_fill()
+                                            .truncate();
+                                        if let Some(kind) = memory_kind_label(file.kind.as_deref())
+                                        {
+                                            widgets::tag(ui, &kind, t.muted_foreground);
+                                        }
+                                    });
+                                if resp.clicked() {
+                                    self.selected_memory = Some(file.name.clone());
+                                    self.memory_index_open = false;
+                                }
+                            }
                         }
                     });
-
-                    user_outcome = memory_card(
-                        ui,
-                        &t,
-                        "用户记忆",
-                        &display_path(&user_dir),
-                        &user_files,
-                        &user_index,
-                        &mut input_user,
-                        "添加一条跨项目生效的偏好（生成主题文件并写入索引）",
-                        true,
-                    );
-                    project_outcome = memory_card(
-                        ui,
-                        &t,
-                        &format!("项目记忆 · {}", self.workspace_name()),
-                        &display_path(&project_dir),
-                        &project_files,
-                        &project_index,
-                        &mut input_project,
-                        "添加一条关于当前项目的约定（生成主题文件并写入索引）",
-                        workspace.is_dir(),
-                    );
-
-                    // Standing instruction files.
-                    ui.column().w_fill().gap(8).children(|ui| {
-                        ui.row().gap(8).items_center().children(|ui| {
-                            ui.icon(IconName::FileText).size(15).text_color(t.accent);
-                            ui.text("项目指令文件").font_semibold().text_size(14.0);
-                            ui.text("只读，自动注入系统提示词")
-                                .text_size(11.5)
-                                .muted();
-                        });
-                        if context_files.is_empty() {
-                            ui.container(
-                                Style::column()
-                                    .w_fill()
-                                    .bg(t.surface)
-                                    .border(1, t.border)
-                                    .rounded(12)
-                                    .px(14)
-                                    .py(14),
-                            )
-                            .children(|ui| {
-                                ui.text("未发现 AGENTS.md / CLAUDE.md。在工作区根目录创建它们可为智能体提供长期指令；~/.1z/AGENTS.md 可作为用户级指令。")
-                                    .text_sm()
-                                    .muted()
-                                    .line_height(21.0);
-                            });
-                        }
-                        for file in &context_files {
-                            ui.container(
-                                Style::column()
-                                    .w_fill()
-                                    .gap(6)
-                                    .bg(t.surface)
-                                    .border(1, t.border)
-                                    .rounded(12)
-                                    .px(14)
-                                    .py(12),
-                            )
-                            .children(|ui| {
-                                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                                    ui.text(&file.title).font_medium().text_sm();
-                                    ui.spacer();
-                                    ui.text(display_path(&file.path))
+                });
+                ui.container(
+                    Style::column()
+                        .w_fill()
+                        .h_fill()
+                        .bg(t.surface)
+                        .border(1, t.border)
+                        .rounded(12),
+                )
+                .children(|ui| {
+                    ui.scroll().fill().px(16).py(14).children(|ui| {
+                        if tab == MemoryPageTab::Instructions {
+                            if let Some(item) = selected_instruction.as_ref() {
+                                ui.column().w_fill().gap(10).children(|ui| {
+                                    ui.row().gap(8).items_center().children(|ui| {
+                                        ui.text(&item.label).font_semibold().text_size(18.0);
+                                        widgets::tag(
+                                            ui,
+                                            if item.key == "user" { "用户" } else { "项目" },
+                                            t.muted_foreground,
+                                        );
+                                    });
+                                    ui.text(item.hint).text_sm().muted();
+                                    if let Some(content) = item.content.as_deref() {
+                                        ui.container(
+                                            Style::column()
+                                                .w_fill()
+                                                .bg(theme::code_bg(&t))
+                                                .rounded(8)
+                                                .px(12)
+                                                .py(10),
+                                        )
+                                        .children(|ui| {
+                                            render_markdown(ui, content);
+                                        });
+                                    } else {
+                                        ui.text("尚未创建。创建后会自动注入系统提示词。")
+                                            .text_sm()
+                                            .muted();
+                                    }
+                                    ui.text(display_path(&item.path))
                                         .text_size(11.5)
                                         .muted()
-                                        .mono()
-                                        .truncate();
+                                        .mono();
+                                    if item.content.is_some()
+                                        && ui.button("打开文件").outline().small().clicked()
+                                    {
+                                        open_path = Some(item.path.clone());
+                                    }
                                 });
+                            }
+                        } else if self.memory_index_open {
+                            ui.column().w_fill().gap(10).children(|ui| {
+                                ui.text("MEMORY.md 索引").font_semibold().text_size(18.0);
+                                ui.text("系统提示词只注入这份索引，主题正文按需读取。")
+                                    .text_sm()
+                                    .muted();
                                 ui.container(
                                     Style::column()
                                         .w_fill()
                                         .bg(theme::code_bg(&t))
                                         .rounded(8)
-                                        .px(10)
-                                        .py(8),
+                                        .px(12)
+                                        .py(10),
                                 )
                                 .children(|ui| {
-                                    ui.text(util::truncate_chars(&file.content, 600))
-                                        .text_sm()
-                                        .muted()
-                                        .mono()
-                                        .line_clamp(6);
+                                    if index.trim().is_empty() {
+                                        ui.text("索引还是空的。").text_sm().muted();
+                                    } else {
+                                        render_markdown(ui, index.trim());
+                                    }
                                 });
                             });
+                        } else if let Some(file) = selected_file.as_ref() {
+                            ui.column().w_fill().gap(10).children(|ui| {
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.text(&file.title).font_semibold().text_size(18.0);
+                                    if let Some(kind) = memory_kind_label(file.kind.as_deref()) {
+                                        widgets::tag(ui, &kind, t.muted_foreground);
+                                    }
+                                });
+                                if !file.description.is_empty() {
+                                    ui.text(&file.description).text_sm().muted();
+                                }
+                                ui.container(
+                                    Style::column()
+                                        .w_fill()
+                                        .bg(theme::code_bg(&t))
+                                        .rounded(8)
+                                        .px(12)
+                                        .py(10),
+                                )
+                                .children(|ui| {
+                                    if file.body.trim().is_empty() {
+                                        ui.text("这个主题还没有正文。").text_sm().muted();
+                                    } else {
+                                        render_markdown(ui, &file.body);
+                                    }
+                                });
+                                ui.text(display_path(&file.path))
+                                    .text_size(11.5)
+                                    .muted()
+                                    .mono();
+                                ui.row().gap(8).children(|ui| {
+                                    if ui.button("打开文件").outline().small().clicked() {
+                                        open_path = Some(file.path.clone());
+                                    }
+                                    if ui.button("删除").outline().small().clicked() {
+                                        self.pending_delete_memory = Some((
+                                            match tab {
+                                                MemoryPageTab::User => MemoryScope::User,
+                                                MemoryPageTab::Project | MemoryPageTab::Instructions => {
+                                                    MemoryScope::Project
+                                                }
+                                            },
+                                            file.name.clone(),
+                                            file.title.clone(),
+                                        ));
+                                    }
+                                });
+                            });
+                        } else {
+                            ui.text("选择一条记忆查看详情。").text_sm().muted();
                         }
                     });
                 });
             });
+            if tab != MemoryPageTab::Instructions {
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    let input = if tab == MemoryPageTab::User {
+                        &mut input_user
+                    } else {
+                        &mut input_project
+                    };
+                    let placeholder = if tab == MemoryPageTab::User {
+                        "记下一条跨项目生效的偏好…"
+                    } else {
+                        "记下一条当前项目的约定…"
+                    };
+                    let resp = ui
+                        .text_input(input)
+                        .placeholder(placeholder)
+                        .disabled(!add_enabled)
+                        .w_fill()
+                        .small()
+                        .response();
+                    let mut add = resp.submitted();
+                    if ui
+                        .button("添加")
+                        .icon(cpui::IconName::Plus)
+                        .outline()
+                        .small()
+                        .disabled(!add_enabled || input.trim().is_empty())
+                        .clicked()
+                    {
+                        add = true;
+                    }
+                    if add {
+                        match memory::add_quick_note(&memory_dir, input) {
+                            Ok(name) => {
+                                input.clear();
+                                self.selected_memory = Some(name);
+                                reload = true;
+                            }
+                            Err(err) => toast = Some(err),
+                        }
+                    }
+                });
+                ui.row().w_fill().items_center().children(|ui| {
+                    if ui
+                        .button(if self.memory_index_open {
+                            "返回主题详情"
+                        } else {
+                            "查看 MEMORY.md 索引"
+                        })
+                        .ghost()
+                        .small()
+                        .clicked()
+                    {
+                        self.memory_index_open = !self.memory_index_open;
+                    }
+                    ui.spacer();
+                    ui.text("索引与文件不一致时，可用 memory_list 核对。")
+                        .text_size(11.5)
+                        .muted();
+                });
+            } else {
+                ui.text("指令文件只读。用户级是 ~/.1z/AGENTS.md，项目级是工作区根目录的 AGENTS.md。")
+                    .text_size(11.5)
+                    .muted();
+            }
         });
 
         self.memory_input_user = input_user;
         self.memory_input_project = input_project;
 
-        if user_outcome.add {
-            match memory::add_quick_note(&user_dir, &self.memory_input_user) {
-                Ok(_) => {
-                    self.memory_input_user.clear();
-                    reload = true;
-                }
-                Err(err) => toast = Some(err),
-            }
-        }
-        if let Some(name) = user_outcome.remove {
-            if let Err(err) = memory::delete_memory(&user_dir, &name) {
-                toast = Some(err);
-            } else {
-                reload = true;
-            }
-        }
-        if project_outcome.add {
-            match memory::add_quick_note(&project_dir, &self.memory_input_project) {
-                Ok(_) => {
-                    self.memory_input_project.clear();
-                    reload = true;
-                }
-                Err(err) => toast = Some(err),
-            }
-        }
-        if let Some(name) = project_outcome.remove {
-            if let Err(err) = memory::delete_memory(&project_dir, &name) {
-                toast = Some(err);
-            } else {
-                reload = true;
-            }
-        }
         if reload {
             self.reload_context();
+        }
+        if let Some(path) = open_path {
+            if let Err(err) =
+                crate::inspector::open_path_with_editor(&self.config.editor_command, &path)
+            {
+                toast = Some(format!("无法打开：{err}"));
+            }
         }
         if let Some(message) = toast {
             self.pending_toast = Some(message);
         }
     }
-}
 
-#[allow(clippy::too_many_arguments)]
-fn memory_card(
-    ui: &mut Ui,
-    t: &Theme,
-    title: &str,
-    path_text: &str,
-    files: &[MemoryFile],
-    index: &str,
-    input: &mut String,
-    placeholder: &str,
-    enabled: bool,
-) -> MemoryCardOutcome {
-    let mut outcome = MemoryCardOutcome::default();
-    ui.container(
-        Style::column()
-            .w_fill()
-            .bg(t.surface)
-            .border(1, t.border)
-            .rounded(12)
-            .px(14)
-            .py(12)
-            .gap(10),
-    )
-    .children(|ui| {
-        ui.row().w_fill().items_center().gap(8).children(|ui| {
-            ui.icon(IconName::Lightbulb).size(15).text_color(t.accent);
-            ui.text(title).font_semibold().text_size(14.0);
-            ui.text(format_args!("{} 个文件", files.len()))
-                .text_size(11.5)
-                .muted();
-            ui.spacer();
-            ui.text(path_text).text_size(11.5).muted().mono().truncate();
-        });
-        if files.is_empty() && index.trim().is_empty() {
-            ui.text("还没有内容。").text_sm().muted();
-        } else {
-            if !index.trim().is_empty() {
-                ui.container(
-                    Style::column()
-                        .w_fill()
-                        .bg(theme::code_bg(t))
-                        .rounded(8)
-                        .px(10)
-                        .py(8),
+    fn instruction_items(&self) -> Vec<InstructionItem> {
+        let user_path = self.paths.user_context_file();
+        let user_content = self
+            .context
+            .context_files
+            .iter()
+            .find(|file| file.path == user_path)
+            .map(|file| file.content.clone());
+        let project_file = self
+            .context
+            .context_files
+            .iter()
+            .find(|file| file.path != user_path);
+        let (project_path, project_label, project_content) = match project_file {
+            Some(file) => {
+                let name = file
+                    .path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "AGENTS.md".into());
+                (
+                    file.path.clone(),
+                    format!("项目 {name}"),
+                    Some(file.content.clone()),
                 )
-                .children(|ui| {
-                    ui.text(util::truncate_chars(index.trim(), 600))
-                        .mono()
-                        .text_size(11.5)
-                        .muted()
-                        .line_height(18.0)
-                        .line_clamp(8)
-                        .w_fill();
-                });
             }
-            if !files.is_empty() {
-                ui.column().w_fill().gap(4).children(|ui| {
-                    for file in files {
-                        ui.row().w_fill().items_start().gap(8).children(|ui| {
-                            ui.container(Style::row().min_w(14).pt(2)).children(|ui| {
-                                ui.text("•").text_sm().muted();
-                            });
-                            ui.column().w_fill().gap(2).children(|ui| {
-                                ui.row().gap(6).items_center().children(|ui| {
-                                    ui.text(&file.title).text_sm().font_medium().selectable();
-                                    if let Some(kind) = &file.kind {
-                                        widgets::tag(ui, kind, t.muted_foreground);
-                                    }
-                                    ui.text(&file.name)
-                                        .text_size(11.0)
-                                        .muted()
-                                        .mono()
-                                        .truncate();
-                                });
-                                if !file.description.is_empty() {
-                                    ui.text(&file.description)
-                                        .text_size(11.5)
-                                        .muted()
-                                        .line_clamp(2);
-                                }
-                            });
-                            if widgets::icon_button(ui, IconName::Trash, "删除这个记忆文件")
-                            {
-                                outcome.remove = Some(file.name.clone());
-                            }
-                        });
-                    }
-                });
-            }
-        }
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
-            let resp = ui
-                .text_input(input)
-                .placeholder(placeholder)
-                .disabled(!enabled)
-                .w_fill()
-                .small()
-                .response();
-            if resp.submitted() {
-                outcome.add = true;
-            }
-            if ui
-                .button("添加")
-                .icon(IconName::Plus)
-                .outline()
-                .small()
-                .disabled(!enabled || input.trim().is_empty())
-                .clicked()
-            {
-                outcome.add = true;
-            }
-        });
-    });
-    outcome
+            None => (
+                self.workspace.join("AGENTS.md"),
+                "项目 AGENTS.md".into(),
+                None,
+            ),
+        };
+        vec![
+            InstructionItem {
+                key: "user",
+                label: "用户 AGENTS.md".into(),
+                path: user_path,
+                content: user_content,
+                hint: "所有项目共用。内容会进入系统提示词，适合放跨项目的长期偏好。",
+            },
+            InstructionItem {
+                key: "project",
+                label: project_label,
+                path: project_path,
+                content: project_content,
+                hint: "只作用于当前工作区。内容会进入系统提示词。",
+            },
+        ]
+    }
 }

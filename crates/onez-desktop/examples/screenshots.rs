@@ -646,13 +646,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.input.clear();
 
     // 12: skill editor dialog.
+    let edited_skill = app
+        .context
+        .skills
+        .skills
+        .iter()
+        .find(|skill| skill.name == "code-review")
+        .cloned()
+        .unwrap_or_else(|| app.context.skills.skills[0].clone());
     app.skill_form = Some(SkillForm {
-        editing: None,
-        scope: onez_core::skills::SkillScope::Project,
-        name: "release-notes".into(),
-        description: "根据 git 提交记录生成面向用户的版本更新说明。".into(),
-        instructions: "## 何时使用\n准备发布新版本时。\n\n## 步骤\n1. 读取最近的提交记录。\n2. 按「新功能 / 修复 / 改进」分组整理。\n".into(),
+        name: edited_skill.name.clone(),
+        description: edited_skill.description.clone(),
+        instructions: edited_skill.content.clone(),
         error: None,
+        skill: edited_skill,
     });
     render(&mut app, &out_dir, "12_skill_dialog_light.png", true)?;
     app.skill_form = None;

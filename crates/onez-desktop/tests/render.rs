@@ -251,13 +251,13 @@ fn render_all(tag: &str, width: f32, height: f32, dark: bool) {
     frame(&mut app, &mut ctx, &mut target);
 
     // Dialogs.
+    let edited_skill = app.context.skills.skills[0].clone();
     app.skill_form = Some(onez_desktop::app::SkillForm {
-        editing: None,
-        scope: onez_core::skills::SkillScope::Project,
-        name: "demo".into(),
-        description: "demo skill".into(),
-        instructions: "Do the thing.".into(),
+        name: edited_skill.name.clone(),
+        description: edited_skill.description.clone(),
+        instructions: edited_skill.content.clone(),
         error: None,
+        skill: edited_skill,
     });
     frame(&mut app, &mut ctx, &mut target);
     app.skill_form = None;

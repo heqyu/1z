@@ -361,6 +361,7 @@ impl App for OnezApp {
         let modal_open = self.skill_form.is_some()
             || self.provider_form.is_some()
             || self.pending_delete_skill.is_some()
+            || self.pending_delete_memory.is_some()
             || self.pending_delete_provider.is_some()
             || self.pending_rewind.is_some()
             || self.pending_rollback.is_some()

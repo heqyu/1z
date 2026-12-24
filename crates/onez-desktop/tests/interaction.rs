@@ -816,6 +816,8 @@ fn skills_page_links_existing_folder_and_removes_link_without_touching_source() 
     assert_eq!(outcome.linked, vec!["shared-review".to_string()]);
     harness.frame();
     assert!(harness.find(Role::Label, "shared-review").is_some());
+    harness.click(Role::Label, "shared-review");
+    harness.frame();
     assert!(harness.find(Role::Label, "已链接").is_some());
     let linked = harness
         .app
@@ -842,6 +844,136 @@ fn skills_page_links_existing_folder_and_removes_link_without_touching_source() 
     harness.frame();
     assert!(harness.find(Role::Label, "shared-review").is_none());
     assert!(source.join("SKILL.md").is_file());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn memory_page_shows_selected_topic_body_and_switches_between_topics() {
+    let (root, paths) = setup("memory-topic-body", false);
+    let project_dir = onez_core::memory::memory_dir_for(
+        &paths,
+        &root.join("project"),
+        onez_core::memory::MemoryScope::Project,
+    );
+    onez_core::memory::write_memory(
+        &project_dir,
+        "ui_stack",
+        "---\nname: UI stack\ndescription: The UI is built with CPUI\ntype: project\n---\n\nThe UI is built with CPUI.\n",
+        None,
+    )
+    .unwrap();
+    onez_core::memory::write_memory(
+        &project_dir,
+        "release_flow",
+        "---\nname: Release flow\ndescription: Tag then publish\ntype: project\n---\n\nTag first, then publish the release.\n",
+        None,
+    )
+    .unwrap();
+
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths.clone()));
+    harness.app.navigate(Page::Memory);
+    harness.frame();
+    let has_label = |harness: &Harness<OnezApp>, name: &str| {
+        harness
+            .all(Role::Label)
+            .iter()
+            .any(|element| element.name() == Some(name))
+    };
+    // Files are listed by name, so `release_flow` is auto-selected first and its body is
+    // rendered without the frontmatter block.
+    assert!(has_label(&harness, "Tag first, then publish the release."));
+    assert!(!has_label(&harness, "type: project"));
+
+    // Selecting another topic swaps the rendered body; the previous one is gone.
+    let stack_row = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| element.name() == Some("UI stack"))
+        .expect("ui stack topic row");
+    harness.click_at(stack_row.center());
+    harness.frame();
+    assert!(has_label(&harness, "The UI is built with CPUI."));
+    assert!(!has_label(&harness, "Tag first, then publish the release."));
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn memory_page_lists_user_and_project_agents_md() {
+    let (root, paths) = setup("memory-agents", false);
+    fs::write(paths.user_context_file(), "Keep replies concise.").unwrap();
+    fs::write(
+        root.join("project").join("AGENTS.md"),
+        "Run cargo test before committing.",
+    )
+    .unwrap();
+    onez_core::memory::write_memory(
+        &onez_core::memory::memory_dir_for(
+            &paths,
+            &root.join("project"),
+            onez_core::memory::MemoryScope::Project,
+        ),
+        "ui_stack",
+        "---\nname: UI stack\ndescription: The UI is built with CPUI\ntype: project\n---\n\nThe UI is built with CPUI.\n",
+        None,
+    )
+    .unwrap();
+
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths.clone()));
+    harness.app.navigate(Page::Memory);
+    harness.frame();
+    assert!(
+        harness
+            .all(Role::Label)
+            .iter()
+            .any(|element| element.name() == Some("UI stack"))
+    );
+    assert!(
+        harness
+            .all(Role::Label)
+            .iter()
+            .any(|element| element.name() == Some("约定"))
+    );
+
+    harness.click(Role::RadioButton, "指令 2");
+    harness.frame();
+    assert!(
+        harness
+            .all(Role::Label)
+            .iter()
+            .any(|element| element.name() == Some("用户 AGENTS.md"))
+    );
+    assert!(
+        harness
+            .all(Role::Label)
+            .iter()
+            .any(|element| element.name() == Some("项目 AGENTS.md"))
+    );
+    let user_agents = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| element.name() == Some("用户 AGENTS.md"))
+        .expect("user AGENTS.md row");
+    harness.click_at(user_agents.center());
+    harness.frame();
+    assert!(
+        harness
+            .all(Role::Label)
+            .iter()
+            .any(|element| element.name() == Some("Keep replies concise."))
+    );
+    let project_agents = harness
+        .all(Role::Label)
+        .into_iter()
+        .find(|element| element.name() == Some("项目 AGENTS.md"))
+        .expect("project AGENTS.md row");
+    harness.click_at(project_agents.center());
+    harness.frame();
+    assert!(
+        harness
+            .all(Role::Label)
+            .iter()
+            .any(|element| element.name() == Some("Run cargo test before committing."))
+    );
     let _ = fs::remove_dir_all(root);
 }
 
@@ -4854,6 +4986,33 @@ fn config_tab_skill_switch_persists_disabled_skills() {
             .all(|element| element.name() != Some("模型")),
         "the duplicate model card is gone from the Config tab"
     );
+    let session_id = harness
+        .app
+        .session
+        .as_ref()
+        .expect("restored session")
+        .id
+        .clone();
+    harness.click(Role::Switch, "在本会话启用技能 code-review");
+    harness.frame();
+    assert_eq!(
+        harness.app.session.as_ref().unwrap().disabled_skills,
+        vec!["code-review".to_string()]
+    );
+    let saved = harness.app.store.load(&session_id).unwrap();
+    assert_eq!(saved.disabled_skills, vec!["code-review".to_string()]);
+    harness.click(Role::Switch, "在本会话启用技能 code-review");
+    harness.frame();
+    assert!(harness.app.session.as_ref().unwrap().disabled_skills.is_empty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn skills_page_skill_switch_persists_disabled_skills() {
+    let (root, paths) = setup("skill-page-toggle", true);
+    let mut harness = Harness::with(Setup::new().size(1280, 820), OnezApp::new(paths.clone()));
+    harness.app.navigate(Page::Skills);
+    harness.frame();
     let session_id = harness
         .app
         .session

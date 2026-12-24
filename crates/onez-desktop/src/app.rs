@@ -13,10 +13,10 @@ mod workspace;
 
 pub use state::{
     AppEvent, ChangesMode, ComposerDraft, ContextBreakdown, ContextCategory, ContextSlice,
-    ImageAttachment, McpProbeEntry, McpProbeState, Page, PendingRewind, PendingRollback,
-    ProviderFormEdit, ResolvedPreset, RightTab, RunUi, SelectedImage, SessionStatus,
-    SettingsSection, SidebarMode, SkillForm, SlashEntry, ToolStatus, ToolUi, TraceFilter,
-    MAX_PENDING_IMAGES,
+    ImageAttachment, McpProbeEntry, McpProbeState, MemoryPageTab, Page, PendingRewind,
+    PendingRollback, ProviderFormEdit, ResolvedPreset, RightTab, RunUi, SelectedImage,
+    SessionStatus, SettingsSection, SidebarMode, SkillForm, SkillListFilter, SlashEntry,
+    ToolStatus, ToolUi, TraceFilter, MAX_PENDING_IMAGES,
 };
 
 use cpui::{Bitmap, IconName, Rect, Shortcut, Waker};
@@ -183,6 +183,24 @@ pub struct OnezApp {
     pub provider_form: Option<ProviderFormEdit>,
     pub pending_delete_skill: Option<Skill>,
     pub pending_delete_provider: Option<String>,
+    /// Search query on the Skills page.
+    pub skills_query: String,
+    /// Scope filter on the Skills page.
+    pub skills_filter: SkillListFilter,
+    /// Selected skill on the Skills page, as `(scope, name)`.
+    pub selected_skill: Option<(SkillScope, String)>,
+    /// Active tab on the Memory page.
+    pub memory_tab: MemoryPageTab,
+    /// Search query on the Memory page.
+    pub memory_query: String,
+    /// Selected memory topic file name on the Memory page.
+    pub selected_memory: Option<String>,
+    /// Selected instruction file on the Memory page: `"user"` or `"project"`.
+    pub selected_instruction: Option<String>,
+    /// Whether the Memory page is showing the raw `MEMORY.md` index.
+    pub memory_index_open: bool,
+    /// Pending memory-topic deletion: scope, file name and display title.
+    pub pending_delete_memory: Option<(onez_core::memory::MemoryScope, String, String)>,
     /// Pending in-place regenerate/edit confirmation when later turns would be replaced.
     pub pending_rewind: Option<PendingRewind>,
     pub pending_rollback: Option<PendingRollback>,
@@ -528,6 +546,15 @@ impl OnezApp {
             provider_form: None,
             pending_delete_skill: None,
             pending_delete_provider: None,
+            skills_query: String::new(),
+            skills_filter: SkillListFilter::All,
+            selected_skill: None,
+            memory_tab: MemoryPageTab::Project,
+            memory_query: String::new(),
+            selected_memory: None,
+            selected_instruction: None,
+            memory_index_open: false,
+            pending_delete_memory: None,
             pending_rewind: None,
             pending_rollback: None,
             pending_rename_session: None,
