@@ -17,6 +17,9 @@ use crate::util::{now_ms, truncate_chars};
 /// Role tag of the persisted compaction summary message.
 pub const COMPACTION_SUMMARY_ROLE: &str = "compactionSummary";
 
+/// Role tag of the persisted session context message (workspace state at session start).
+pub const SESSION_CONTEXT_ROLE: &str = "sessionContext";
+
 /// Prefix added when the summary is projected back into a provider-facing user message.
 pub const COMPACTION_CONTEXT_PREFIX: &str =
     "以下是较早对话的上下文压缩摘要。请结合后面的原始消息继续回答：";
@@ -50,6 +53,11 @@ pub fn is_compaction_summary(message: &AgentMessage) -> bool {
     matches!(message, AgentMessage::Custom(custom) if custom.role == COMPACTION_SUMMARY_ROLE)
 }
 
+/// Whether `message` is the persisted session context message.
+pub fn is_session_context(message: &AgentMessage) -> bool {
+    matches!(message, AgentMessage::Custom(custom) if custom.role == SESSION_CONTEXT_ROLE)
+}
+
 /// Plain text of a compaction summary message.
 pub fn compaction_summary_text(message: &AgentMessage) -> String {
     match message {
@@ -57,6 +65,27 @@ pub fn compaction_summary_text(message: &AgentMessage) -> String {
             Content::text_only(&custom.content, "\n").trim().to_string()
         }
         _ => String::new(),
+    }
+}
+
+/// Builds the persisted session context message sent as the session's first model input.
+pub fn session_context_message(body: &str, timestamp: i64) -> AgentMessage {
+    AgentMessage::Custom(CustomMessage::new(
+        SESSION_CONTEXT_ROLE,
+        vec![Content::text(body)],
+        serde_json::json!({}),
+        timestamp,
+    ))
+}
+
+/// Plain text of a session context message.
+pub fn session_context_text(message: &AgentMessage) -> Option<String> {
+    match message {
+        AgentMessage::Custom(custom) if custom.role == SESSION_CONTEXT_ROLE => {
+            let text = Content::text_only(&custom.content, "\n").trim().to_string();
+            (!text.is_empty()).then_some(text)
+        }
+        _ => None,
     }
 }
 
@@ -170,11 +199,16 @@ fn retained_indices(
 }
 
 fn active_context_order(messages: &[AgentMessage]) -> Vec<usize> {
+    let context_index = messages.iter().position(is_session_context);
     let checkpoint = active_context_start(messages);
     if !messages.get(checkpoint).is_some_and(is_compaction_summary) {
         return (0..messages.len()).collect();
     }
-    std::iter::once(checkpoint)
+    let leading_context = context_index
+        .filter(|&index| index < checkpoint)
+        .into_iter();
+    leading_context
+        .chain(std::iter::once(checkpoint))
         .chain(
             prior_retention(messages, checkpoint)
                 .into_iter()
@@ -378,6 +412,14 @@ pub fn serialize_conversation<'a>(messages: impl IntoIterator<Item = &'a AgentMe
                     out.push_str(&format!("[工具结果 {}{suffix}]\n{text}\n\n", result.tool_name));
                 }
             }
+            AgentMessage::Custom(custom) if custom.role == SESSION_CONTEXT_ROLE => {
+                let text = Content::text_only(&custom.content, "\n").trim().to_string();
+                if !text.is_empty() {
+                    out.push_str("[会话上下文，固定内容]\n");
+                    out.push_str(&truncate_chars(&text, 4_000));
+                    out.push_str("\n\n");
+                }
+            }
             AgentMessage::Custom(custom) if custom.role == COMPACTION_SUMMARY_ROLE => {
                 let text = compaction_summary_text(message);
                 if !text.is_empty() {
@@ -567,6 +609,15 @@ pub fn project_to_provider(messages: impl IntoIterator<Item = AgentMessage>) -> 
                 out.extend(ordered);
             }
             AgentMessage::ToolResult(_) => {} // orphan: never cross a turn boundary
+            AgentMessage::Custom(custom) if custom.role == SESSION_CONTEXT_ROLE => {
+                let text = Content::text_only(&custom.content, "\n").trim().to_string();
+                if !text.is_empty() {
+                    out.push(Message::User(UserMessage::new(
+                        UserContent::Text(text),
+                        custom.timestamp,
+                    )));
+                }
+            }
             AgentMessage::Custom(custom) if custom.role == COMPACTION_SUMMARY_ROLE => {
                 let text = Content::text_only(&custom.content, "\n").trim().to_string();
                 if !text.is_empty() {

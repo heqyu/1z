@@ -2,12 +2,13 @@
 
 use super::tools::build_tools;
 use super::{
-    assemble_system_prompt_with, checkpoint_prompt_section, estimate_static_overhead_tokens_with,
-    Notify, PromptOptions, Resolver, RunBinding, RunHandle, RunRequest, UiEvent,
+    assemble_system_prompt_with, build_session_context_for, checkpoint_prompt_section,
+    estimate_static_overhead_tokens_with, Notify, PromptOptions, Resolver, RunBinding, RunHandle,
+    RunRequest, UiEvent,
 };
 use crate::mode::ModeState;
 use crate::paths::AppPaths;
-use crate::prompt::CheckpointSection;
+use crate::prompt::{checkpoint_section, goal_section, CheckpointSection};
 use rpi_agent::message::AgentMessage;
 use rpi_agent::AgentBuilder;
 use rpi_ai::types::{StopReason, UserMessage};
@@ -113,7 +114,7 @@ pub(super) async fn run_loop(
         session_id,
         workspace,
         mut history,
-        mut text,
+        text: raw_text,
         mut images,
         config: initial_config,
         model_config: _,
@@ -122,6 +123,7 @@ pub(super) async fn run_loop(
         mode,
         mut mode_state,
     } = request;
+    let mut text = raw_text;
 
     let mut published_mode_state = mode_state.clone();
     if mode.takes_checkpoint() {
@@ -148,6 +150,17 @@ pub(super) async fn run_loop(
             }
         };
         publish_mode_state(&notify, &session_id, &mut published_mode_state, &mode_state);
+    }
+
+    // The session context is fixed when the session starts: built once and persisted as the
+    // transcript's leading `sessionContext` message, so later turns reuse it verbatim and only
+    // the static system prompt is resent.
+    if history.is_empty() && mode.uses_prompt() {
+        let body = build_session_context_for(&paths, &workspace, &session_id, mode, true);
+        history.push(crate::compact::session_context_message(
+            &body,
+            crate::util::now_ms(),
+        ));
     }
 
     let mut last_aborted = false;
@@ -242,6 +255,10 @@ pub(super) async fn run_loop(
         };
         let system_prompt =
             assemble_system_prompt_with(&paths, &workspace, &model_label, &prompt_options);
+        // Per-run checkpoint commands and session goal travel with the user turn so the static
+        // system prompt stays identical between runs.
+        let turn_checkpoint = checkpoint_section(&prompt_options.checkpoint);
+        let turn_goal = goal_section(prompt_options.goal);
         let model_key = format!("{}/{}", resolved.model.provider, resolved.model.id);
         let budget = turn_config.context_window_budget(&model_key, resolved.model.context_window);
         let subagent_runtime = mode.uses_subagent().then(|| crate::subagent::SubagentRuntime {
@@ -293,8 +310,9 @@ pub(super) async fn run_loop(
         // instead of relying only on trimming. Failures fall back to budget trimming below.
         if budget > 0 && crate::compact::has_compactable_content(&history) {
             let pending_message = steered_prompt.clone().unwrap_or_else(|| {
+                let wrapped = crate::prompt::user_turn_text(&text, false, &turn_checkpoint, &turn_goal);
                 AgentMessage::User(UserMessage::new(
-                    crate::image::user_content_with_images(&text, &images),
+                    crate::image::user_content_with_images(&wrapped, &images),
                     crate::util::now_ms(),
                 ))
             });
@@ -457,7 +475,8 @@ pub(super) async fn run_loop(
                     &turn_request_id,
                 );
 
-                let content = crate::image::user_content_with_images(&text, &turn_images);
+                let wrapped = crate::prompt::user_turn_text(&text, false, &turn_checkpoint, &turn_goal);
+                let content = crate::image::user_content_with_images(&wrapped, &turn_images);
                 AgentMessage::User(UserMessage::new(content, crate::util::now_ms()))
             }
         };
@@ -606,8 +625,7 @@ pub(super) async fn run_loop(
                 text = STREAM_STALL_CONTINUE_PROMPT.to_string();
                 images.clear();
                 continue 'turns;
-            }
-            NextStep::UnconsumedSteer(message) => {
+            }            NextStep::UnconsumedSteer(message) => {
                 steered_prompt = Some(message);
                 images.clear();
                 continue 'turns;

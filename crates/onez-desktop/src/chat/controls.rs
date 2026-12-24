@@ -5,7 +5,6 @@ use crate::theme;
 use crate::widgets;
 use cpui::{Align, IconName, LineCap, Path, Response, Side, Sizing, StrokeStyle, Style, Ui};
 use onez_core::config::{thinking_level_label, thinking_level_short_label};
-use onez_core::session::user_message_text;
 use onez_core::skills::display_user_text;
 use onez_core::types::{AgentMessage, Content, UserContent};
 use onez_core::util;
@@ -545,7 +544,7 @@ fn history_items(session: &onez_core::Session) -> Vec<HistoryItem> {
         let AgentMessage::User(user) = message else {
             continue;
         };
-        let raw = user_message_text(user);
+        let raw = onez_core::session::user_message_display_text(user);
         let shown = display_user_text(&raw);
         let single_line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
         let images = match &user.content {

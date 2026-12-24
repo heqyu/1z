@@ -16,8 +16,8 @@ mod tools;
 pub use context::{
     assemble_system_prompt, assemble_system_prompt_for, assemble_system_prompt_for_session,
     assemble_system_prompt_with, assemble_system_prompt_with_filters,
-    assemble_system_prompt_with_goal, builtin_tool_schema_tokens, builtin_tool_schema_tokens_for,
-    checkpoint_prompt_section, estimate_static_overhead_tokens,
+    assemble_system_prompt_with_goal, build_session_context_for, builtin_tool_schema_tokens,
+    builtin_tool_schema_tokens_for, checkpoint_prompt_section, estimate_static_overhead_tokens,
     estimate_static_overhead_tokens_filtered, estimate_static_overhead_tokens_with,
     system_prompt_tokens, system_prompt_tokens_with, PromptOptions, SystemPromptTokens,
 };

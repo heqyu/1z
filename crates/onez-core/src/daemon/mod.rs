@@ -693,7 +693,7 @@ mod tests {
             .iter()
             .rev()
             .find_map(|message| match message {
-                AgentMessage::User(user) => Some(crate::session::user_message_text(user)),
+                AgentMessage::User(user) => Some(crate::session::user_message_display_text(user)),
                 _ => None,
             })
             .expect("user message");
@@ -925,7 +925,9 @@ mod tests {
             .find(|run| run.session_id == session_id)
             .expect("active run present in reconnect snapshot");
         let in_pending = live_run.pending_steers.iter().any(|msg| match msg {
-            AgentMessage::User(user) => crate::session::user_message_text(user) == "steer follow up",
+            AgentMessage::User(user) => {
+                crate::session::user_message_display_text(user) == "steer follow up"
+            }
             _ => false,
         });
         let already_persisted = snapshot
@@ -935,7 +937,7 @@ mod tests {
             .is_some_and(|session| {
                 session.messages.iter().any(|msg| match msg {
                     AgentMessage::User(user) => {
-                        crate::session::user_message_text(user) == "steer follow up"
+                        crate::session::user_message_display_text(user) == "steer follow up"
                     }
                     _ => false,
                 })
@@ -954,7 +956,9 @@ mod tests {
             .messages
             .iter()
             .filter_map(|msg| match msg {
-                AgentMessage::User(user) => Some(crate::session::user_message_text(user)),
+                AgentMessage::User(user) => {
+                    Some(crate::session::user_message_display_text(user))
+                }
                 _ => None,
             })
             .collect();

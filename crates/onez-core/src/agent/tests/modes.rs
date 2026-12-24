@@ -88,7 +88,17 @@ fn ptc_exposes_one_shell_tool_and_no_mcp_section() {
             ..PromptOptions::default()
         },
     );
-    assert!(collab_prompt.contains("## MCP"));
+    // The MCP server list moved to the session context; the static prompt never names it.
+    assert!(!collab_prompt.contains("## MCP"));
+    assert!(!collab_prompt.contains("configured MCP servers (docs)"));
+    let context = crate::agent::build_session_context_for(
+        &paths,
+        &workspace,
+        "s-mcp-0001",
+        WorkMode::Collab,
+        false,
+    );
+    assert!(!context.contains("## MCP"));
     assert_eq!(
         checkpoint_prompt_section(
             &paths,

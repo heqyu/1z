@@ -492,6 +492,7 @@ impl OnezApp {
         let prompt = parts.prompt;
         let mut conversation = 0u64;
         let mut tool_outputs = 0u64;
+        let mut session_context_tokens = 0u64;
         let replay_thinking = self
             .selected_model_info()
             .map(|model| model.replay_thinking)
@@ -501,6 +502,8 @@ impl OnezApp {
                 let tokens = session::estimate_message_tokens_with_replay(message, replay_thinking);
                 if matches!(message, AgentMessage::ToolResult(_)) {
                     tool_outputs = tool_outputs.saturating_add(tokens);
+                } else if onez_core::compact::is_session_context(message) {
+                    session_context_tokens = session_context_tokens.saturating_add(tokens);
                 } else {
                     conversation = conversation.saturating_add(tokens);
                 }
@@ -524,7 +527,10 @@ impl OnezApp {
             (ContextCategory::Conversation, conversation),
             (
                 ContextCategory::SkillsInstructions,
-                prompt.skills.saturating_add(prompt.project_instructions),
+                prompt
+                    .skills
+                    .saturating_add(prompt.project_instructions)
+                    .saturating_add(session_context_tokens),
             ),
             (ContextCategory::Mcp, mcp_tokens),
         ];
@@ -533,6 +539,7 @@ impl OnezApp {
             .saturating_add(tool_defs)
             .saturating_add(prompt.skills)
             .saturating_add(prompt.project_instructions)
+            .saturating_add(session_context_tokens)
             .saturating_add(mcp_tokens);
         let raw_total: u64 = raw.iter().map(|(_, tokens)| *tokens).sum();
         let mut slices: Vec<ContextSlice> = raw

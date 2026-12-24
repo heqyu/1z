@@ -576,7 +576,7 @@ fn build_trace_timeline(session: &Session, live: Option<&RunUi>) -> Vec<TraceTur
                 current_turn += 1;
                 turns.push(TraceTurnView {
                     index: current_turn,
-                    prompt: session::user_message_text(user),
+                    prompt: session::user_message_display_text(user),
                     events: Vec::new(),
                 });
             }

@@ -72,8 +72,10 @@ impl AgentService {
             return Err("消息不能为空".into());
         }
         let handle = self.handle(session_id)?;
+        // Steering messages are wrapped like user turns, marked as `steer` so the model can tell
+        // a follow-up sent mid-run from the user's original message.
         let message = AgentMessage::User(UserMessage::new(
-            UserContent::Text(text),
+            UserContent::Text(crate::prompt::wrap_user_query(&text, true)),
             crate::util::now_ms(),
         ));
         {

@@ -444,13 +444,14 @@ fn compact_command_replaces_context_with_summary_and_continues() {
         "compaction should append a summary marker while keeping the visible transcript"
     );
     let session = harness.app.session.as_ref().unwrap();
-    assert_eq!(session.messages.len(), 7);
+    // context message + three user turns and their replies + compaction summary.
+    assert_eq!(session.messages.len(), 8);
     let summary = onez_core::compact::compaction_summary_text(session.messages.last().unwrap());
     assert!(summary.contains("保留 README 路径的压缩摘要"), "{summary:?}");
     let saved = harness.app.store.load(&session_id).expect("persisted session");
-    assert_eq!(saved.messages.len(), 7);
+    assert_eq!(saved.messages.len(), 8);
     assert!(onez_core::compact::is_compaction_summary(
-        &saved.messages[6]
+        &saved.messages[7]
     ));
     assert_eq!(
         user_texts(&harness.app),
@@ -459,11 +460,12 @@ fn compact_command_replaces_context_with_summary_and_continues() {
     assert_eq!(
         onez_core::compact::active_context_messages(&saved.messages),
         [
-            &saved.messages[6],
-            &saved.messages[2],
+            &saved.messages[0],
+            &saved.messages[7],
             &saved.messages[3],
             &saved.messages[4],
             &saved.messages[5],
+            &saved.messages[6],
         ]
     );
     assert!(
@@ -505,8 +507,8 @@ fn compact_command_replaces_context_with_summary_and_continues() {
         "the conversation should continue from the compacted summary"
     );
     let messages = &harness.app.session.as_ref().unwrap().messages;
-    assert_eq!(messages.len(), 9);
-    assert!(onez_core::compact::is_compaction_summary(&messages[6]));
+    assert_eq!(messages.len(), 10);
+    assert!(onez_core::compact::is_compaction_summary(&messages[7]));
     assert_eq!(
         user_texts(&harness.app),
         vec![
@@ -526,7 +528,7 @@ fn compact_command_replaces_context_with_summary_and_continues() {
         pump(&mut harness, Duration::from_secs(8), |app| {
             !app.compacting.contains(&session_id)
                 && app.session.as_ref().is_some_and(|session| {
-                    session.messages.len() == 10
+                    session.messages.len() == 11
                         && onez_core::compact::compaction_summary_text(session.messages.last().unwrap())
                             .contains("第二次压缩摘要")
                 })
@@ -534,12 +536,12 @@ fn compact_command_replaces_context_with_summary_and_continues() {
         "the second compaction should append another summary marker"
     );
     let session = harness.app.session.as_ref().unwrap();
-    assert_eq!(session.messages.len(), 10);
+    assert_eq!(session.messages.len(), 11);
     assert!(onez_core::compact::is_compaction_summary(
-        &session.messages[6]
+        &session.messages[7]
     ));
     assert!(onez_core::compact::is_compaction_summary(
-        &session.messages[9]
+        &session.messages[10]
     ));
     assert_eq!(
         user_texts(&harness.app),
@@ -553,25 +555,27 @@ fn compact_command_replaces_context_with_summary_and_continues() {
     assert_eq!(
         onez_core::compact::active_context_messages(&session.messages),
         [
-            &session.messages[9],
-            &session.messages[4],
+            &session.messages[0],
+            &session.messages[10],
             &session.messages[5],
-            &session.messages[7],
+            &session.messages[6],
             &session.messages[8],
+            &session.messages[9],
         ]
     );
-    let fork = harness.app.store.fork_at_assistant(&session_id, 8).unwrap();
+    let fork = harness.app.store.fork_at_assistant(&session_id, 9).unwrap();
     let fork = harness.app.store.load(&fork.id).unwrap();
     assert_eq!(
         onez_core::compact::active_context_messages(&fork.messages),
         [
-            &session.messages[6],
-            &session.messages[2],
-            &session.messages[3],
-            &session.messages[4],
-            &session.messages[5],
-            &session.messages[7],
-            &session.messages[8],
+            &fork.messages[0],
+            &fork.messages[7],
+            &fork.messages[3],
+            &fork.messages[4],
+            &fork.messages[5],
+            &fork.messages[6],
+            &fork.messages[8],
+            &fork.messages[9],
         ]
     );
     let _ = fs::remove_dir_all(root);
@@ -1202,14 +1206,15 @@ fn editing_an_earlier_user_message_confirms_and_rewrites_the_same_conversation()
         app.session.as_ref().is_some_and(|session| {
             session.id == original_id
                 && !app.runs.contains_key(&session.id)
-                && session.messages.len() == 2
+                && session.messages.len() == 3
         })
     });
     assert!(done, "in-place edited run should finish");
     assert_eq!(user_texts(&harness.app), vec!["edited question"]);
     assert!(last_assistant_text(&harness.app).contains("EDITED REPLY"));
     let saved = harness.app.store.load(&original_id).unwrap();
-    assert_eq!(saved.messages.len(), 2);
+    assert_eq!(saved.messages.len(), 3);
+    assert!(onez_core::compact::is_session_context(&saved.messages[0]));
     assert!(harness.app.store.list().iter().all(|summary| summary.id == original_id));
     let _ = fs::remove_dir_all(root);
 }
@@ -1277,10 +1282,9 @@ fn user_texts(app: &OnezApp) -> Vec<String> {
                 .messages
                 .iter()
                 .filter_map(|message| match message {
-                    AgentMessage::User(user) => match &user.content {
-                        UserContent::Text(text) => Some(text.clone()),
-                        _ => None,
-                    },
+                    AgentMessage::User(user) => {
+                        Some(onez_core::session::user_message_display_text(user))
+                    }
                     _ => None,
                 })
                 .collect()
@@ -1351,7 +1355,7 @@ fn running_session_steers_message_directly_without_interrupting() {
             && app
                 .session
                 .as_ref()
-                .is_some_and(|session| session.messages.len() == 4)
+                .is_some_and(|session| session.messages.len() == 5)
     });
     assert!(finished, "both the initial and steered responses should complete");
     harness.frame();
@@ -1361,7 +1365,7 @@ fn running_session_steers_message_directly_without_interrupting() {
     let id = harness.app.session.as_ref().unwrap().id.clone();
     assert!(!harness.app.run_errors.contains_key(&id));
     let saved = harness.app.store.load(&id).expect("session persisted");
-    assert_eq!(saved.messages.len(), 4);
+    assert_eq!(saved.messages.len(), 5);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -1397,7 +1401,7 @@ fn running_session_enter_submits_multiple_steers_in_order() {
             && app
                 .session
                 .as_ref()
-                .is_some_and(|session| session.messages.len() == 6)
+                .is_some_and(|session| session.messages.len() == 7)
     });
     assert!(finished, "all steered messages should complete in order");
     assert_eq!(
@@ -4095,6 +4099,7 @@ fn prompt_tab_shows_the_assembled_system_prompt() {
     harness.frame();
     click_inspector_tab(&mut harness, "配置");
     assert!(harness.find(Role::Label, "系统提示词").is_some());
+    assert!(harness.find(Role::Label, "会话上下文").is_some());
     // The estimate is shown with K/M token units (never raw thousands separators).
     let labels: Vec<String> = harness
         .all(Role::Label)
@@ -4107,15 +4112,8 @@ fn prompt_tab_shows_the_assembled_system_prompt() {
             .any(|label| label.contains("· 约 ") && label.ends_with("tokens")),
         "prompt token estimate missing: {labels:?}"
     );
-    for title in [
-        "基础提示",
-        "Working style",
-        "Reply style",
-        "Tools",
-        "Environment",
-        "Memory",
-        "Skills",
-    ] {
+    // Static system-prompt sections.
+    for title in ["基础提示", "Working style", "Reply style", "Tools"] {
         assert!(
             harness
                 .all(Role::Label)
@@ -4124,8 +4122,18 @@ fn prompt_tab_shows_the_assembled_system_prompt() {
             "prompt section {title:?} should be listed"
         );
     }
+    // Session-context sections live in their own card.
+    for title in ["Environment", "Project instructions", "Memory", "Skills"] {
+        assert!(
+            harness
+                .all(Role::Label)
+                .iter()
+                .any(|element| element.name() == Some(title)),
+            "session-context section {title:?} should be listed"
+        );
+    }
     harness.app.prompt_sections_expanded.extend(
-        ["基础提示", "Tools", "Environment", "Memory", "Skills"]
+        ["基础提示", "Tools", "ctx:Environment", "ctx:Memory", "ctx:Skills"]
             .iter()
             .map(|title| title.to_string()),
     );
@@ -4135,17 +4143,19 @@ fn prompt_tab_shows_the_assembled_system_prompt() {
         .into_iter()
         .filter_map(|element| element.name().map(str::to_string))
         .collect();
+    // System prompt is static; the session context carries the workspace state.
+    let workspace_path = root.join("project").to_string_lossy().to_string();
     for needle in [
         "You are 1z",
         "native tool calls",
         "Prefer concise replies",
         "<available_skills>",
         "<name>code-review</name>",
-        &root.join("project").to_string_lossy().to_string(),
+        workspace_path.as_str(),
     ] {
         assert!(
-            labels.iter().any(|label| label.contains(&needle)),
-            "assembled system prompt missing {needle:?}: {labels:?}"
+            labels.iter().any(|label| label.contains(needle)),
+            "assembled prompt missing {needle:?}: {labels:?}"
         );
     }
     let _ = fs::remove_dir_all(root);

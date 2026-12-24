@@ -281,7 +281,7 @@ impl Session {
                 AgentMessage::User(user) => Some(user),
                 _ => None,
             }) {
-                let text = crate::skills::display_user_text(&user_message_text(first));
+                let text = crate::skills::display_user_text(&user_message_display_text(first));
                 let title = if text.trim().is_empty() && !user_message_images(first).is_empty() {
                     "图片".to_string()
                 } else {
@@ -384,6 +384,17 @@ pub fn user_message_text(message: &UserMessage) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n"),
+    }
+}
+
+/// User-facing text of a user message: the `<user_query>` wrapper (and any leading checkpoint
+/// or goal paragraphs) is stripped so the UI, titles and traces show what the user actually typed.
+/// Helpers written for user queries can use this instead of [`user_message_text`].
+pub fn user_message_display_text(message: &UserMessage) -> String {
+    let raw = user_message_text(message);
+    match crate::prompt::unwrap_user_query(&raw) {
+        Some((query, _)) => query.to_string(),
+        None => raw,
     }
 }
 
@@ -1628,7 +1639,7 @@ impl SessionStore {
                 let AgentMessage::User(user) = message else {
                     return Err(invalid.to_string());
                 };
-                let text = user_message_text(&user);
+                let text = user_message_display_text(&user);
                 if text.trim().is_empty() {
                     return Err("这条消息没有文本内容".into());
                 }

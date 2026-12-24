@@ -6,7 +6,7 @@ use crate::markdown_view::render_markdown;
 use crate::theme;
 use crate::widgets;
 use cpui::{IconName, Style, Ui};
-use onez_core::session::{user_message_images, user_message_text};
+use onez_core::session::user_message_images;
 use onez_core::skills::{display_user_text, skill_invocation_display};
 use onez_core::types::{AgentMessage, ImageContent};
 use onez_core::util;
@@ -36,6 +36,11 @@ impl OnezApp {
                 index += 1;
                 continue;
             }
+            // The session context message is model-only state fixed at session start.
+            if onez_core::compact::is_session_context(&session.messages[index]) {
+                index += 1;
+                continue;
+            }
             if !matches!(session.messages[index], AgentMessage::User(_)) {
                 index += 1;
                 continue;
@@ -46,6 +51,7 @@ impl OnezApp {
             while next < total
                 && !matches!(session.messages[next], AgentMessage::User(_))
                 && !onez_core::compact::is_compaction_summary(&session.messages[next])
+                && !onez_core::compact::is_session_context(&session.messages[next])
             {
                 if matches!(session.messages[next], AgentMessage::Assistant(_)) {
                     assistant_indices.push(next);
@@ -208,8 +214,8 @@ impl OnezApp {
         let AgentMessage::User(user) = message else {
             return;
         };
-        let raw = user_message_text(user);
-        let shown = display_user_text(&raw);
+        let shown = display_user_text(&onez_core::session::user_message_display_text(user));
+        let raw = shown.clone();
         let invoked = skill_invocation_display(&raw);
         let skill_name = invoked
             .as_deref()
@@ -257,8 +263,8 @@ impl OnezApp {
         let Some(AgentMessage::User(user)) = session.messages.get(index) else {
             return;
         };
-        let raw = user_message_text(user);
-        let shown = display_user_text(&raw);
+        let shown = display_user_text(&onez_core::session::user_message_display_text(user));
+        let raw = shown.clone();
         let images = user_message_images(user);
         let has_text = !shown.trim().is_empty();
         let invoked = skill_invocation_display(&raw);

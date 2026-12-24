@@ -102,6 +102,11 @@ pub fn format_clock(ms: i64) -> String {
     local(ms).format("%H:%M").to_string()
 }
 
+/// Local date `YYYY-MM-DD` of a unix millisecond timestamp.
+pub fn timestamp_date(ms: i64) -> String {
+    local(ms).format("%Y-%m-%d").to_string()
+}
+
 /// Local date `YYYY-MM-DD`.
 pub fn today_date() -> String {
     Local::now().format("%Y-%m-%d").to_string()

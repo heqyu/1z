@@ -68,9 +68,10 @@ fn steered_message_joins_the_current_turn_without_aborting() {
         .filter(|text| !text.is_empty())
         .collect();
     assert_eq!(users, vec!["first prompt", "steer prompt"]);
-    assert_eq!(messages.len(), 4);
-    assert!(assistant_text(&messages[1]).contains("first slow answer"));
-    assert!(assistant_text(&messages[3]).contains("STEERED REPLY"));
+    // context + user + assistant + steer + assistant
+    assert_eq!(messages.len(), 5);
+    assert!(assistant_text(&messages[2]).contains("first slow answer"));
+    assert!(assistant_text(&messages[4]).contains("STEERED REPLY"));
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
 
@@ -97,7 +98,9 @@ fn steered_message_is_injected_before_the_next_model_request() {
         rpi_ai::providers::faux::FauxStep::factory(move |ctx| {
             let injected = ctx.messages.iter().any(|message| match message {
                 rpi_ai::types::Message::User(user) => match &user.content {
-                    rpi_ai::types::UserContent::Text(text) => text == "steer after tool",
+                    rpi_ai::types::UserContent::Text(text) => {
+                        text.contains("<user_query kind=\"steer\">\nsteer after tool\n</user_query>")
+                    }
                     _ => false,
                 },
                 _ => false,
@@ -209,9 +212,10 @@ fn multiple_steered_messages_deliver_in_order() {
         .filter(|text| !text.is_empty())
         .collect();
     assert_eq!(users, vec!["first", "second", "third"]);
-    assert_eq!(messages.len(), 6);
-    assert!(assistant_text(&messages[3]).contains("SECOND REPLY"));
-    assert!(assistant_text(&messages[5]).contains("THIRD REPLY"));
+    // context message + three user turns and their replies
+    assert_eq!(messages.len(), 7);
+    assert!(assistant_text(&messages[4]).contains("SECOND REPLY"));
+    assert!(assistant_text(&messages[6]).contains("THIRD REPLY"));
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
 
@@ -250,8 +254,12 @@ fn steer_during_model_resolution_is_forwarded_once_agent_is_ready() {
                             },
                             _ => None,
                         })
+                        .filter(|text| text.contains("<user_query"))
                         .collect();
-                    if user_texts == vec!["original", "early steer"] {
+                    if user_texts.len() == 2
+                        && user_texts[0].contains("<user_query kind=\"user\">\noriginal\n</user_query>")
+                        && user_texts[1].contains("<user_query kind=\"steer\">\nearly steer\n</user_query>")
+                    {
                         if let Ok(mut slot) = seen_both_step.lock() {
                             *slot = true;
                         }
@@ -428,7 +436,7 @@ fn abort_during_model_resolution_skips_the_prompt() {
     assert!(turn_texts(&events).is_empty());
     assert!(matches!(events.last(), Some(UiEvent::RunFinished {
             aborted: true, messages, ..
-        }) if messages.is_empty()));
+        }) if messages.len() == 1 && is_context_message(&messages[0])));
     assert!(!service.is_running("early-stop"));
     drop(service);
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
