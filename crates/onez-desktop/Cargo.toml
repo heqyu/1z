@@ -12,11 +12,11 @@ path = "src/main.rs"
 
 [dependencies]
 cpui.workspace = true
+cpui-render.workspace = true
 onez-core = { path = "../onez-core" }
 serde_json.workspace = true
 
 [dev-dependencies]
-cpui-render.workspace = true
 cpui-test.workspace = true
 rpi-ai.workspace = true
 rpi-agent.workspace = true

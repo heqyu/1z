@@ -2,6 +2,7 @@
 
 use super::{parse_shortcut_text, OnezApp, Page};
 use crate::widgets;
+use crate::workspace_badge;
 use cpui::{App, Appearance, IconName, Key, Style, Ui, Window};
 use onez_core::config::{AppearancePref, PresetLevel};
 use onez_core::session::SessionSummary;
@@ -149,9 +150,13 @@ impl OnezApp {
             .justify_between()
             .children(|ui| {
                 let pane_width = ui.available_width();
-                let workspace_name = util::truncate_chars(&self.workspace_name(), 16);
+                let full_workspace_name = self.workspace_name();
+                let workspace_name = util::truncate_chars(&full_workspace_name, 16);
                 let workspace_width =
                     (workspace_name.chars().count() as f32 * 8.0 + 4.0).clamp(36.0, 132.0);
+                let workspace_color = self
+                    .config
+                    .workspace_color(&self.workspace.to_string_lossy());
                 let has_parent = parent.is_some();
                 let has_branches = !branches.is_empty();
                 let lineage_width =
@@ -170,6 +175,7 @@ impl OnezApp {
                     {
                         self.sidebar_collapsed = false;
                     }
+                    workspace_badge::badge(ui, &full_workspace_name, workspace_color, 16.0);
                     ui.text(workspace_name).text_sm().muted().w(workspace_width);
                     ui.text("/").text_sm().muted();
                     let crumb = match self.page {

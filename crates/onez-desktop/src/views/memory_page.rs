@@ -226,8 +226,20 @@ impl OnezApp {
                                 }
                                 MemoryPageTab::Instructions => String::new(),
                             };
-                            ui.container(Style::row().w_fill().px(12).pt(10).pb(4))
+                            let workspace_color = self
+                                .config
+                                .workspace_color(&self.workspace.to_string_lossy());
+                            let workspace_name = self.workspace_name();
+                            ui.container(Style::row().w_fill().px(12).pt(10).pb(4).gap(5).items_center())
                                 .children(|ui| {
+                                    if tab == MemoryPageTab::Project {
+                                        crate::workspace_badge::badge(
+                                            ui,
+                                            &workspace_name,
+                                            workspace_color,
+                                            14.0,
+                                        );
+                                    }
                                     ui.text(title).text_size(12.0).muted();
                                     ui.spacer();
                                     ui.text(format!("{} 个文件", visible_files.len()))

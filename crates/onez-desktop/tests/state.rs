@@ -681,3 +681,34 @@ fn review_rule_templates_apply_and_clear_per_workspace() {
     assert!(onez_core::subagent::load_project_review_rules(&app.workspace).is_none());
     let _ = fs::remove_dir_all(f.root);
 }
+
+#[test]
+fn adding_workspaces_assigns_and_persists_distinct_badge_colors() {
+    let fx = fixture("workspace-colors");
+    let mut app = OnezApp::new(fx.paths.clone());
+    for name in ["LuaClient", "LuaServer", "LuaShared"] {
+        let path = fx.root.join(name);
+        fs::create_dir_all(&path).unwrap();
+        app.add_workspace(path);
+    }
+    // Locked by the active session: the extra workspaces are listed but the current one stays.
+    assert_eq!(app.workspace, fx.workspace);
+    let colors: Vec<usize> = app
+        .config
+        .workspaces
+        .iter()
+        .map(|ws| app.config.workspace_color(ws))
+        .collect();
+    let unique: std::collections::HashSet<usize> = colors.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        colors.len(),
+        "configured workspaces share a badge color: {colors:?}"
+    );
+
+    let reloaded = onez_core::config::AppConfig::load_or_default(&fx.paths);
+    for (ws, color) in app.config.workspaces.iter().zip(&colors) {
+        assert_eq!(reloaded.workspace_color(ws), *color);
+    }
+    let _ = fs::remove_dir_all(fx.root);
+}

@@ -152,8 +152,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let home = root.join("home");
     let project = root.join("project");
     let notes = root.join("notes-app");
+    let lua_client = root.join("LuaClient");
+    let lua_server = root.join("LuaServer");
+    let lua_shared = root.join("LuaShared");
     fs::create_dir_all(&project).unwrap();
     fs::create_dir_all(&notes).unwrap();
+    fs::create_dir_all(&lua_client).unwrap();
+    fs::create_dir_all(&lua_server).unwrap();
+    fs::create_dir_all(&lua_shared).unwrap();
 
     // ---- workspace fixtures -------------------------------------------------------------
     write_file(
@@ -245,6 +251,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap();
     config.add_workspace(&project);
     config.add_workspace(&notes);
+    config.add_workspace(&lua_client);
+    config.add_workspace(&lua_server);
+    config.add_workspace(&lua_shared);
     config.last_workspace = Some(project.to_string_lossy().to_string());
     config.save(&paths).unwrap();
     // Global MCP config is reused from CodeBuddy's shared ~/.codebuddy/mcp.json.
@@ -276,6 +285,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ---- sessions -----------------------------------------------------------------------
     let ts = now_ms();
+    for (workspace, title, age_ms) in [
+        (&lua_client, "LuaClient: 角色移动同步", 30 * 60 * 1000),
+        (&lua_server, "LuaClient: 房间匹配踢人", 20 * 60 * 1000),
+        (&lua_shared, "LuaClient: 公共配置加载", 10 * 60 * 1000),
+    ] {
+        let mut session = onez_core::Session::new(workspace);
+        session.title = title.into();
+        session.created_at = ts - age_ms - 60_000;
+        session.updated_at = ts - age_ms;
+        session.messages = vec![user("检查这个模块的入口", ts - age_ms)];
+        save_session(&home, &session);
+    }
     let mut active = onez_core::Session::new(&project);
     active.title = "分析工程代码结构".into();
     active.mcp_overrides.insert("browser".into(), false);
@@ -493,8 +514,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ---- screenshots --------------------------------------------------------------------
     let mut app = OnezApp::new(paths.clone());
+    // Multiple workspaces with badges in the sidebar (some with colliding folder names).
+    for ws in [&lua_client, &lua_server, &lua_shared] {
+        app.expanded_ws.insert(ws.to_string_lossy().to_string());
+    }
+    render(&mut app, &out_dir, "00_workspaces_light.png", true)?;
+    render(&mut app, &out_dir, "00_workspaces_dark.png", false)?;
+    // Time grouping repeats the workspace badge on each conversation row.
+    app.sidebar_mode = onez_desktop::app::SidebarMode::ByTime;
+    render(&mut app, &out_dir, "00_workspaces_time_light.png", true)?;
 
     // 01/02: welcome screen.
+    app.sidebar_mode = onez_desktop::app::SidebarMode::ByWorkspace;
     app.new_task();
     app.page = Page::Task;
     render(&mut app, &out_dir, "01_welcome_light.png", true)?;

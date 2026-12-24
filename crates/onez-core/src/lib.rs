@@ -40,6 +40,7 @@ pub mod todo;
 pub mod tools;
 pub mod trace;
 pub mod util;
+pub mod workspace_badge;
 
 pub use agent::{AgentService, RunRequest, UiEvent};
 pub use config::{AppConfig, AppearancePref, ModelInfo, ProviderForm, ProviderModelForm, SessionModelConfig};

@@ -38,6 +38,9 @@ impl OnezApp {
         let mut open_dir: Option<std::path::PathBuf> = None;
         let mut link_target: Option<String> = None;
         let workspace_name = self.workspace_name();
+        let workspace_color = self
+            .config
+            .workspace_color(&self.workspace.to_string_lossy());
         let skills = self.context.skills.skills.clone();
         let diagnostics = self.context.skills.diagnostics.clone();
         let query = self.skills_query.trim().to_string();
@@ -192,15 +195,25 @@ impl OnezApp {
                             if group.is_empty() {
                                 continue;
                             }
-                            let title = if scope == SkillScope::Project {
-                                format!("项目技能 · {workspace_name}")
+                            if scope == SkillScope::Project {
+                                ui.container(Style::row().w_fill().px(12).pt(10).pb(4).gap(5).items_center())
+                                    .children(|ui| {
+                                        crate::workspace_badge::badge(
+                                            ui,
+                                            &workspace_name,
+                                            workspace_color,
+                                            14.0,
+                                        );
+                                        ui.text(format!("项目技能 · {workspace_name}"))
+                                            .text_size(12.0)
+                                            .muted();
+                                    });
                             } else {
-                                "用户技能".to_string()
-                            };
-                            ui.container(Style::row().w_fill().px(12).pt(10).pb(4))
-                                .children(|ui| {
-                                    ui.text(title).text_size(12.0).muted();
-                                });
+                                ui.container(Style::row().w_fill().px(12).pt(10).pb(4))
+                                    .children(|ui| {
+                                        ui.text("用户技能").text_size(12.0).muted();
+                                    });
+                            }
                             for skill in group {
                                 let selected_row = selected.as_ref().is_some_and(|current| {
                                     current.scope == skill.scope && current.name == skill.name
