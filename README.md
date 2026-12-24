@@ -51,7 +51,7 @@
   - **停止生成**：`Esc` 或「停止」按钮，中止当前输出并丢弃尚未注入的 steer 消息。
 - **历史提问**：输入框工具栏的时钟按钮打开「历史提问 (N)」浮层，按时间顺序列出当前会话的全部用户提问（含图片消息的图片数量标记）；顶部搜索框可按关键字过滤，当前提问高亮显示；点击任意条目，对话区自动滚动回对应的用户消息。
 - **消息操作与分叉**：用户消息下方提供「复制」「修改」——复制完整文本；修改会把这条消息载入输入框（发送后从该消息处创建新分支并重新发送，原会话保持不变）。AI 回复下方提供复制回答、重新生成与「分叉」——点击「分叉」会保留截止到该条回复的全部对话并创建新分支（标题带「· 分叉」，记录 `parent_id`）。
-- **图片输入与读取**：输入框工具栏新增「添加图片」按钮（弹出系统图片选择框，可多选），也支持直接 `Ctrl+V` 粘贴截图（剪贴板为图片时自动作为附件）和把图片文件拖进窗口；附件以图片链接形式显示在输入框上方（与对话区一致：悬停查看预览与详情、点击在右侧查看原图），可逐个移除，单次最多 8 张（PNG / JPEG / GIF / WebP / BMP，单文件上限 32 MB）。附件在发送前统一归一化（应用 EXIF 方向、超过 2000px 或过大时自动缩放 / 转码），支持只发图片不填文字；发送后以 `UserContent::Blocks` 保存到会话 JSON，并在用户气泡中显示图片缩略图（历史提问浮层标出图片数量），「修改」消息时会带回原图片。运行中暂不支持发送图片，会提示等待当前回复结束。内置 `read` 工具接入图片处理（`InlineImageProcessor`：缩放、转码，BMP 等转为 PNG），读取图片文件时把图片作为工具结果附件返回给模型，展开执行过程中的工具行即可看到图片预览。使用视觉模型时请在「设置 → 编辑服务商」的模型行勾选「图片」（对应模型配置 `input` 包含 `image`）；已配置图片能力的模型可直接发送图片与读取图片文件。
+- **图片输入与读取**：输入框工具栏新增「添加图片」按钮（弹出系统图片选择框，可多选），也支持直接 `Ctrl+V` 粘贴截图（剪贴板为图片时自动作为附件）和把图片文件拖进窗口；附件以图片链接形式显示在输入框上方（与对话区一致：悬停查看预览与详情、点击在右侧查看原图），可逐个移除，单次最多 8 张（PNG / JPEG / GIF / WebP / BMP，单文件上限 32 MB）。附件在发送前统一归一化（应用 EXIF 方向、超过 2000px 或过大时自动缩放 / 转码），支持只发图片不填文字；发送后以 `UserContent::Blocks` 保存到会话 JSON，并在用户气泡中显示图片缩略图（历史提问浮层标出图片数量），「修改」消息时会带回原图片。运行中暂不支持发送图片，会提示等待当前回复结束。内置 `read` 工具接入图片处理（`OriginalImageProcessor`：保留原图字节供预览，超出大小限制或 BMP 等非通用格式时才缩放 / 转码为 PNG），读取图片文件时把图片作为工具结果附件返回给模型，展开执行过程中的工具行即可看到图片预览。使用视觉模型时请在「设置 → 编辑服务商」的模型行勾选「图片」（对应模型配置 `input` 包含 `image`）；已配置图片能力的模型可直接发送图片与读取图片文件。
 - **技能（Skill，用户级 + 项目级）**：
   - 兼容 `.agents` 规范的 `SKILL.md`（YAML frontmatter：`name`、`description`、可选 `disable-model-invocation`），技能目录带参考文件时会保留在技能包内。
   - 项目级：`<workspace>/.agents/skills`；用户级：`~/.agents/skills`。同名时项目级覆盖用户级。技能目录与 `SKILL.md` 可以是符号链接 / 目录联接（例如共享插件目录中的技能包），扫描时会跟随链接加载。
@@ -241,7 +241,7 @@ onez-desktop（OnezApp）或 1z-cli
              ├─ AgentService (onez-core, Tokio 后台线程)
              │    ├─ rpi_runtime::RuntimeConfig::resolve  → ResolvedModel(provider, model, thinking)
              │    ├─ 每轮按工作模式重新加载提示词模板 / skills / memory / 项目指令 → assemble_system_prompt_with
-             │    ├─ 组装工具：人机协作模式为 rpi-tools(read 接入 InlineImageProcessor 读取图片 / write / edit) + fastsh（Windows 且已安装，否则 bash/powershell）+ todo_write + memory_read / memory_write / memory_delete / memory_list + 只读 subagent，并连接 MCP；空白模式相同但不注册 subagent；PTC 只给一个 shell 工具
+             │    ├─ 组装工具：人机协作模式为 rpi-tools(read 接入 OriginalImageProcessor 读取图片 / write / edit) + fastsh（Windows 且已安装，否则 bash/powershell）+ todo_write + memory_read / memory_write / memory_delete / memory_list + 只读 subagent，并连接 MCP；空白模式相同但不注册 subagent；PTC 只给一个 shell 工具
              │    ├─ PTC 模式在运行前创建工作区快照
              │    ├─ 按当前模型的上下文预算裁剪发送给模型的历史（保留摘要锚点与最近轮次；可见历史不变）
              │    └─ rpi_agent::AgentBuilder → Agent::prompt_message(UserMessage：文本 + 图片 Blocks) → 流式 AssistantMessageEvent
@@ -255,7 +255,7 @@ onez-desktop（OnezApp）或 1z-cli
 - **Fork**：daemon 的 `ForkSession` RPC 由 `SessionStore::fork_before_user` / `fork_at_assistant` / `fork_edited_user` 在 SQLite 中复制 `session_messages` 映射引用并共享消息 payload（不复制历史正文），生成新 id、`parent_id` 指向源会话；前端切换会话后直接以这段历史启动新运行。
 - **斜杠指令**：`SetSessionGoal` RPC 持久化 `Session.goal` 并更新运行中句柄；`run_loop` 在本轮正常结束、目标仍是本轮注入的那一个时，在 `RunFinished` 之前发出 `SessionGoalCleared`，daemon 协调线程据此清空 `Session.goal` 并落盘、广播给订阅端（中止或出错的运行不清理）；`CompactSession` RPC 在 `AgentService` 后台任务中调用当前模型生成摘要，通过 `Compacted` 事件让协调线程把摘要标记追加到会话记录并广播给订阅端。Agent 的 `convert_to_llm`（`compact::project_to_provider`）按最新的 `compactionSummary` 投影摘要、标记保留的原始轮次和新消息。SQLite 仍只追加一条摘要标记，保留的问答复用已有消息。
 - **上下文预算**：`Session.model_config.context_window_by_model` 保存每个会话内各模型（`provider/model`）选择的上下文预算（未打开会话时为全局 `AppConfig.context_window_by_model`），`effective_context_window` 按 `[32K, 模型配置窗口]` 封顶，`context_window_presets` 生成如 1M → 300K / 600K / 1M 的档位；前端工具栏滑杆与设置页共用 `SessionModelConfig::set_context_window` 并通过 `SetSessionModelConfig` RPC 写入会话记录（`sessions.model_config`），运行中的 daemon 也会收到同一份会话配置供下一轮使用。`run_loop` 每轮以会话的模型配置覆盖全局配置后再解析模型，并用 `estimate_static_overhead_tokens` 估算系统提示词 / 工具定义，再调用 `compact::fit_messages_to_budget` 从模型请求中丢弃最早的完整轮次以适配预算；Agent 只运行裁剪后的历史，本轮新增消息再拼回完整可见历史，因此会话文件、界面与轨迹统计均不丢消息。该机制完全在客户端完成，不依赖模型 API 提供上下文参数，也不改变模型计费。
-- **图片输入与读取**：桌面端把选择 / 粘贴 / 拖入的图片经 `onez_core::image::image_content_from_bytes`（复用 `rpi-tools` 的 `prepare_inline_image` 归一化与限制）转成 `ImageContent`，发送时由 `DaemonClient::start_run` 的 `images` 字段随 `StartRun` 传到 daemon；`run_loop` 用 `rpi_agent::Agent::prompt_message` 发送含 `Content::Image` 的 `UserContent::Blocks`，会话协调线程在 `MessageEnd(User)` 时原样落盘，前端在用户气泡中解码 `preview_png` 并缓存缩略图 `Bitmap`。`read` 工具配置 `ReadToolOptions.image_processor = InlineImageProcessor`，工具结果的图片块随 pi-rust 请求发给模型（模型定义需包含 `image` 输入模态），展开后的工具行同样渲染图片预览。服务商表单的「图片」勾选对应 `ModelDefinition.input = ["text", "image"]`。
+- **图片输入与读取**：桌面端把选择 / 粘贴 / 拖入的图片经 `onez_core::image::image_content_from_bytes`（复用 `rpi-tools` 的 `prepare_inline_image` 归一化与限制）转成 `ImageContent`，发送时由 `DaemonClient::start_run` 的 `images` 字段随 `StartRun` 传到 daemon；`run_loop` 用 `rpi_agent::Agent::prompt_message` 发送含 `Content::Image` 的 `UserContent::Blocks`，会话协调线程在 `MessageEnd(User)` 时原样落盘，前端在用户气泡中解码 `preview_png` 并缓存缩略图 `Bitmap`。`read` 工具配置 `ReadToolOptions.image_processor = OriginalImageProcessor`，工具结果的图片块随 pi-rust 请求发给模型（模型定义需包含 `image` 输入模态），展开后的工具行同样渲染图片预览。服务商表单的「图片」勾选对应 `ModelDefinition.input = ["text", "image"]`。
 
 ## 开发与测试
 
@@ -282,11 +282,11 @@ cargo run -p onez-desktop --example screenshots -- target/screenshots   # 离屏
 
 - 图片输入支持粘贴截图、选择文件与拖入图片文件并随消息发送，也支持 `read` 工具读取图片文件；暂未实现 `@` 文件引用补全与语音输入。图片需要模型声明视觉输入能力（「设置 → 编辑服务商」勾选「图片」，即模型配置 `input` 包含 `image`），否则供应商可能忽略或拒绝图片内容。运行中暂不支持追加带图片的消息。
 - 工具调用自动执行，暂无逐次审批弹窗；上下文窗口与思考档位按各模型实际能力配置，上下文预算可在模型上限内按模型调整（最低 32K）。
-- 关闭前端不影响 daemon 中的运行，但 daemon 自身退出或崩溃时未完成的 turn 不会自动恢复（重启后保留已落盘的对话；未实现崩溃恢复；上下文阈值自动压缩已实现，见上文，摘要失败时回退为只裁剪最早的完整轮次）。
+- 关闭前端不影响 daemon 中的运行，但 daemon 自身退出或崩溃时未完成的 turn 不会自动续跑（重启时只做会话修复：把缺失工具结果的 tool_call 补上中断说明、丢弃孤立工具结果，让会话可以继续说下去；上下文阈值自动压缩已实现，见上文，摘要失败时回退为只裁剪最早的完整轮次）。
 - `/compact` 仍可手动触发（摘要请求与普通对话使用同一模型；自动压缩使用 `AUTO_COMPACTION_INSTRUCTIONS` 与 `auto` 元数据标记）；完成后历史消息继续保存在界面和会话中。再次压缩会结合上次摘要与已移出近期保留范围的消息，继续保留当前近期问答。
 - 多个会话可以修改同一工作区。回退会还原整个快照覆盖范围内的差异，请留意其他会话或手工编辑的文件。
 - CLI 提供 `run` / `chat` / `list` / `abort` / `stop` / `ping`。`chat` 为逐行交互，不支持流式增量渲染与图片输入。
-- MCP 仅支持全局配置（复用 CodeBuddy 用户级 `mcp.json`，不读取项目级 `.mcp.json`，也不支持 OAuth 授权流程）。
+- MCP 仅支持全局配置（复用 CodeBuddy 用户级 `mcp.json`，不读取项目级 `.mcp.json`）；HTTP / SSE 服务返回 401 时支持 OAuth 2.0 授权（元数据发现 + 动态客户端注册 + PKCE 浏览器登录，令牌保存于 `~/.1z/mcp-auth.json` 并自动刷新）。
 - 未加载 `rpi-extensions` 的 `cdylib` 插件与远程模式。
 - 自动化（定时任务）尚未实现。
 
