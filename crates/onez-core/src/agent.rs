@@ -6,7 +6,7 @@
 //! - while a run is active, additional user messages are always injected via `steer_message`,
 //!   which calls `Agent::steer` so pi-rust delivers them before the next model call without
 //!   interrupting the current output or tool batch;
-//! - "停止" aborts the current turn and ends the run.
+//! - "停止" aborts the current turn and ends the run (cancelling any pending `AskUserQuestion` wait).
 
 mod context;
 mod queue;
@@ -81,6 +81,17 @@ pub enum UiEvent {
     TodosUpdated {
         session_id: String,
         todos: Vec<crate::todo::TodoItem>,
+    },
+    /// `AskUserQuestion` is waiting for the user to answer a batch of questions.
+    QuestionRequested {
+        session_id: String,
+        request: crate::ask_user::PendingQuestionRequest,
+    },
+    /// A pending question batch finished (answered, skipped or cancelled).
+    QuestionResolved {
+        session_id: String,
+        question_id: String,
+        resolution: crate::ask_user::QuestionResolution,
     },
     /// The run could not start (for example the model has no credentials).
     RunFailed { session_id: String, error: String },
@@ -201,6 +212,8 @@ pub struct AgentService {
     runs: Arc<Mutex<HashMap<String, Arc<RunHandle>>>>,
     /// Sessions with an in-flight `/compact` request.
     compacting: Arc<Mutex<HashSet<String>>>,
+    /// Pending `AskUserQuestion` batches and their async waiters.
+    pub(crate) questions: Arc<crate::ask_user::AskUserBroker>,
 }
 
 impl AgentService {
@@ -238,6 +251,7 @@ impl AgentService {
             runtime: Some(runtime),
             runs: Arc::new(Mutex::new(HashMap::new())),
             compacting: Arc::new(Mutex::new(HashSet::new())),
+            questions: Arc::new(crate::ask_user::AskUserBroker::default()),
         })
     }
 
@@ -298,9 +312,19 @@ impl AgentService {
         let notify = self.notify.clone();
         let runs = self.runs.clone();
         let resolver = self.resolver.clone();
+        let questions = self.questions.clone();
         runtime.spawn(async move {
             let session_id = request.session_id.clone();
-            let terminal = run_loop(paths, notify.clone(), handle, request, resolver).await;
+            let terminal = run_loop(
+                paths,
+                notify.clone(),
+                handle,
+                request,
+                resolver,
+                questions.clone(),
+            )
+            .await;
+            questions.cancel_session(&session_id);
             if let Ok(mut runs) = runs.lock() {
                 runs.remove(&session_id);
             }
@@ -506,6 +530,7 @@ impl AgentService {
 
 impl Drop for AgentService {
     fn drop(&mut self) {
+        self.questions.cancel_all();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }

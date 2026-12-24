@@ -15,9 +15,9 @@ mod workspace;
 pub use state::{
     AppEvent, ChangesMode, ComposerDraft, ContextBreakdown, ContextCategory, ContextSlice,
     ImageAttachment, McpProbeEntry, McpProbeState, MemoryPageTab, Page, PendingRewind,
-    PendingRollback, ProviderFormEdit, ResolvedPreset, RightTab, RunUi, SelectedImage,
-    SessionStatus, SettingsSection, SidebarMode, SkillForm, SkillListFilter, SlashEntry,
-    ToolStatus, ToolUi, TraceFilter, MAX_PENDING_IMAGES,
+    PendingRollback, ProviderFormEdit, QuestionDraft, ResolvedPreset, RightTab, RunUi,
+    SelectedImage, SessionStatus, SettingsSection, SidebarMode, SkillForm, SkillListFilter,
+    SlashEntry, ToolStatus, ToolUi, TraceFilter, MAX_PENDING_IMAGES,
 };
 
 use cpui::{Bitmap, IconName, Rect, Shortcut, Waker};
@@ -149,6 +149,10 @@ pub struct OnezApp {
     /// Search filter of the composer's history-of-prompts popover.
     pub history_query: String,
     pub runs: HashMap<String, RunUi>,
+    /// Per-session form drafts of the active `AskUserQuestion` card.
+    pub question_drafts: HashMap<String, QuestionDraft>,
+    /// Sessions with a submitted answer/skip RPC still in flight.
+    pub question_submitting: HashSet<String>,
     pub run_errors: HashMap<String, String>,
     /// Sessions whose last run completed while the conversation was not visible (or the
     /// window was unfocused). Cleared when the conversation is opened or becomes visible again.
@@ -524,6 +528,8 @@ impl OnezApp {
             draft_key,
             history_query: String::new(),
             runs: HashMap::new(),
+            question_drafts: HashMap::new(),
+            question_submitting: HashSet::new(),
             run_errors: HashMap::new(),
             completed_unread: HashSet::new(),
             window_focused: true,
@@ -676,6 +682,7 @@ pub fn tool_label(name: &str) -> &'static str {
         "powershell" => "PowerShell",
         "web_search" => "联网搜索",
         "todo_write" => "任务清单",
+        "AskUserQuestion" => "向你提问",
         "subagent" => "子智能体",
         "memory_read" => "读取记忆",
         "memory_write" => "写入记忆",
@@ -716,6 +723,7 @@ pub fn tool_icon(name: &str) -> IconName {
         "bash" | "powershell" | "fastsh" => IconName::Terminal,
         "web_search" => IconName::Globe,
         "todo_write" => IconName::SquareCheck,
+        "AskUserQuestion" => IconName::MessageCircle,
         "subagent" => IconName::ListTree,
         "memory_read" | "memory_write" | "memory_delete" | "memory_list" => IconName::Lightbulb,
         _ => IconName::Wrench,
@@ -724,6 +732,18 @@ pub fn tool_icon(name: &str) -> IconName {
 
 /// One-line summary of a tool call's arguments.
 pub fn tool_summary(name: &str, args: &serde_json::Value) -> String {
+    if name == onez_core::ask_user::ASK_USER_QUESTION_TOOL {
+        if let Some(first) = args
+            .get("questions")
+            .and_then(|value| value.as_array())
+            .and_then(|list| list.first())
+            .and_then(|q| q.get("header").or_else(|| q.get("question")))
+            .and_then(|value| value.as_str())
+        {
+            return util::truncate_chars(first, 56);
+        }
+        return String::new();
+    }
     if name == "subagent" {
         let kind = match args.get("kind").and_then(|value| value.as_str()) {
             Some("review") => "审查",

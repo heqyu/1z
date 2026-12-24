@@ -322,6 +322,26 @@ impl DaemonClient {
         })
     }
 
+    pub fn answer_question(
+        &self,
+        session_id: &str,
+        question_id: &str,
+        answers: Vec<crate::ask_user::QuestionAnswer>,
+    ) -> Result<(), String> {
+        self.expect_ok(Request::AnswerQuestion {
+            session_id: session_id.to_string(),
+            question_id: question_id.to_string(),
+            answers,
+        })
+    }
+
+    pub fn skip_question(&self, session_id: &str, question_id: &str) -> Result<(), String> {
+        self.expect_ok(Request::SkipQuestion {
+            session_id: session_id.to_string(),
+            question_id: question_id.to_string(),
+        })
+    }
+
     pub fn update_config(&self, config: crate::config::AppConfig) -> Result<(), String> {
         self.expect_ok(Request::UpdateConfig { config })
     }

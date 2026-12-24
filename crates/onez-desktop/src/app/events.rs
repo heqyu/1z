@@ -101,7 +101,8 @@ impl OnezApp {
         self.mcp_auth_handles.remove(&server_id);
         match result {
             Ok(()) => {
-                self.pending_toast = Some(format!("MCP 服务 \"{server_id}\" 授权成功，正在检测工具…"));
+                self.pending_toast =
+                    Some(format!("MCP 服务 \"{server_id}\" 授权成功，正在检测工具…"));
                 self.probe_mcp_servers(vec![(server_id, config)], true);
             }
             Err(error) => {
@@ -157,10 +158,12 @@ impl OnezApp {
                     tools,
                     pending_steers: run.pending_steers,
                     retry_notice: run.retry_notice,
+                    pending_question: run.pending_question,
                     ..RunUi::default()
                 },
             );
         }
+        self.sync_question_drafts();
         self.refresh_summaries();
     }
 
@@ -178,6 +181,7 @@ impl OnezApp {
                     run.streaming = None;
                     run.tools.clear();
                     run.retry_notice = None;
+                    run.pending_question = None;
                     if aborted || error.is_some() {
                         run.pending_steers.clear();
                     } else {
@@ -185,6 +189,8 @@ impl OnezApp {
                             .retain(|pending| !messages.iter().any(|m| m == pending));
                     }
                 }
+                self.question_drafts.remove(&session_id);
+                self.question_submitting.remove(&session_id);
                 if let Some(err) = error {
                     self.run_errors.insert(session_id.clone(), err);
                 } else {
@@ -215,6 +221,8 @@ impl OnezApp {
                 }
                 self.apply_messages(&session_id, messages);
                 self.runs.remove(&session_id);
+                self.question_drafts.remove(&session_id);
+                self.question_submitting.remove(&session_id);
                 self.maybe_auto_compact();
             }
             UiEvent::SessionGoalCleared { session_id, goal } => {
@@ -249,7 +257,38 @@ impl OnezApp {
             }
             UiEvent::RunFailed { session_id, error } => {
                 self.runs.remove(&session_id);
+                self.question_drafts.remove(&session_id);
+                self.question_submitting.remove(&session_id);
                 self.run_errors.insert(session_id, error);
+            }
+            UiEvent::QuestionRequested {
+                session_id,
+                request,
+            } => {
+                self.question_drafts.insert(
+                    session_id.clone(),
+                    super::QuestionDraft::from_request(&request),
+                );
+                self.question_submitting.remove(&session_id);
+                self.runs.entry(session_id).or_default().pending_question = Some(request);
+            }
+            UiEvent::QuestionResolved {
+                session_id,
+                question_id,
+                ..
+            } => {
+                let matches = self
+                    .runs
+                    .get(&session_id)
+                    .and_then(|run| run.pending_question.as_ref())
+                    .is_some_and(|pending| pending.question_id == question_id);
+                if matches {
+                    if let Some(run) = self.runs.get_mut(&session_id) {
+                        run.pending_question = None;
+                    }
+                    self.question_drafts.remove(&session_id);
+                    self.question_submitting.remove(&session_id);
+                }
             }
             UiEvent::Steered {
                 session_id,
@@ -561,9 +600,7 @@ impl OnezApp {
                     run.refresh_tool_phase();
                 }
             }
-            AgentEvent::AgentStart
-            | AgentEvent::TurnEnd { .. }
-            | AgentEvent::AgentEnd { .. } => {}
+            AgentEvent::AgentStart | AgentEvent::TurnEnd { .. } | AgentEvent::AgentEnd { .. } => {}
         }
     }
 }

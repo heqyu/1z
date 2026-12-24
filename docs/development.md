@@ -52,7 +52,7 @@ try {
 
 | 入口 | 修改位置 |
 | --- | --- |
-| [agent.rs](../crates/onez-core/src/agent.rs) | `runner.rs` 驱动每一轮，`queue.rs` 维护排队、编辑位置和中断，`context.rs` 组装提示词并估算开销，`agent/tools.rs` 装配工具，工具实现见内核顶层 `tools.rs`。 |
+| [agent.rs](../crates/onez-core/src/agent.rs) | `runner.rs` 驱动每一轮，`queue.rs` 维护排队、编辑位置和中断，`context.rs` 组装提示词并估算开销，`agent/tools.rs` 装配工具，通用工具实现见内核顶层 `tools.rs`；`AskUserQuestion` 见顶层 `ask_user.rs`（Broker 负责 oneshot 等待与取消，应答走 `Request::AnswerQuestion` / `SkipQuestion`）。 |
 | [daemon/server.rs](../crates/onez-core/src/daemon/server.rs) | 入口创建服务与订阅中心。连接握手和订阅在 `transport.rs`，请求在 `requests.rs`，后台事件、轨迹与持久化在 `coordinator.rs`。 |
 | [app.rs](../crates/onez-desktop/src/app.rs) | `state.rs` 定义界面状态，`shell.rs` 管窗口与快捷键。`sessions.rs` 管切换和草稿，`runs.rs` 管发送、排队和分叉，`events.rs` 接收更新。模型、模式、工作区、附件和指令分别见 `models.rs`、`modes.rs`、`workspace.rs`、`images.rs`、`commands.rs`。 |
 | [chat.rs](../crates/onez-desktop/src/chat.rs) | 输入框和补全在 `composer.rs`，模型和预算控件在 `controls.rs`，排队卡片在 `queue.rs`。会话分组、回答和工具卡片分别在 `transcript.rs`、`turn.rs`、`process.rs`。 |

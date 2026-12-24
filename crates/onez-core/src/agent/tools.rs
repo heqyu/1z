@@ -94,6 +94,7 @@ pub fn active_tool_names_for(mode: WorkMode) -> Vec<&'static str> {
     #[cfg(not(windows))]
     names.push("bash");
     names.push(TODO_WRITE_TOOL);
+    names.push(crate::ask_user::ASK_USER_QUESTION_TOOL);
     names.push(MEMORY_READ_TOOL);
     names.push(MEMORY_WRITE_TOOL);
     names.push(MEMORY_DELETE_TOOL);
@@ -129,6 +130,7 @@ pub(super) fn build_tools(
     session_id: &str,
     mode: WorkMode,
     subagent_runtime: Option<crate::subagent::SubagentRuntime>,
+    questions: Arc<crate::ask_user::AskUserBroker>,
 ) -> Vec<Arc<dyn AgentTool>> {
     let env = Arc::new(OsExecutionEnv::with_cwd(workspace.to_path_buf()));
     let env_dyn: Arc<dyn rpi_tools::ExecutionEnv> = env.clone();
@@ -180,6 +182,12 @@ pub(super) fn build_tools(
             todos,
         });
     })));
+    let notify_question = notify.clone();
+    tools.push(Arc::new(crate::ask_user::AskUserQuestionTool::new(
+        session_id.to_string(),
+        questions,
+        move |event| notify_question(event),
+    )));
     let notify_memory = notify.clone();
     tools.extend(crate::tools::memory_tools(
         paths.user_memory_dir(),

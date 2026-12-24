@@ -98,8 +98,7 @@ pub struct SessionTrace {
     /// Wall time during which at least one tool was executing.
     #[serde(default)]
     pub tool_ms: u64,
-    /// Interactive wait time for the user (kept for parity with trace UIs; 1z has no approval
-    /// prompt today, so this stays zero).
+    /// Interactive wait time spent on `AskUserQuestion` batches waiting for user answers.
     #[serde(default)]
     pub wait_user_ms: u64,
     /// Per-turn time from prompt submission to the first completed assistant message.

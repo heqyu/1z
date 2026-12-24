@@ -18,13 +18,14 @@ use rpi_ai::types::{AssistantMessage, AssistantMessageEvent, ImageContent};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::UiEvent;
+use crate::ask_user::{PendingQuestionRequest, QuestionAnswer, QuestionResolution};
 use crate::config::{AppConfig, SessionModelConfig};
 use crate::mode::{ModeState, WorkMode};
 use crate::session::{Session, SessionSummary, SessionTrace};
 use crate::todo::TodoItem;
 
 /// Bumped whenever the wire shape changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// Loopback address/port and auth token used to reach a running daemon.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +108,15 @@ pub enum Request {
     },
     Abort {
         session_id: String,
+    },
+    AnswerQuestion {
+        session_id: String,
+        question_id: String,
+        answers: Vec<QuestionAnswer>,
+    },
+    SkipQuestion {
+        session_id: String,
+        question_id: String,
     },
     UpdateConfig {
         config: AppConfig,
@@ -220,6 +230,9 @@ pub struct RunSnapshot {
     pub pending_steers: Vec<AgentMessage>,
     #[serde(default)]
     pub retry_notice: Option<String>,
+    /// Batch of questions currently awaiting user input for `AskUserQuestion`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_question: Option<PendingQuestionRequest>,
 }
 
 /// Initial (or resync) snapshot for subscription clients.
@@ -443,6 +456,15 @@ pub enum UiEventWire {
         session_id: String,
         todos: Vec<TodoItem>,
     },
+    QuestionRequested {
+        session_id: String,
+        request: PendingQuestionRequest,
+    },
+    QuestionResolved {
+        session_id: String,
+        question_id: String,
+        resolution: QuestionResolution,
+    },
     RunFailed {
         session_id: String,
         error: String,
@@ -530,6 +552,21 @@ impl UiEventWire {
             UiEvent::TodosUpdated { session_id, todos } => Some(UiEventWire::TodosUpdated {
                 session_id: session_id.clone(),
                 todos: todos.clone(),
+            }),
+            UiEvent::QuestionRequested { session_id, request } => {
+                Some(UiEventWire::QuestionRequested {
+                    session_id: session_id.clone(),
+                    request: request.clone(),
+                })
+            }
+            UiEvent::QuestionResolved {
+                session_id,
+                question_id,
+                resolution,
+            } => Some(UiEventWire::QuestionResolved {
+                session_id: session_id.clone(),
+                question_id: question_id.clone(),
+                resolution: *resolution,
             }),
             UiEvent::RunFailed { session_id, error } => Some(UiEventWire::RunFailed {
                 session_id: session_id.clone(),
@@ -627,6 +664,18 @@ impl UiEventWire {
             UiEventWire::TodosUpdated { session_id, todos } => {
                 UiEvent::TodosUpdated { session_id, todos }
             }
+            UiEventWire::QuestionRequested { session_id, request } => {
+                UiEvent::QuestionRequested { session_id, request }
+            }
+            UiEventWire::QuestionResolved {
+                session_id,
+                question_id,
+                resolution,
+            } => UiEvent::QuestionResolved {
+                session_id,
+                question_id,
+                resolution,
+            },
             UiEventWire::RunFailed { session_id, error } => UiEvent::RunFailed { session_id, error },
             UiEventWire::Steered {
                 session_id,
@@ -873,6 +922,76 @@ mod tests {
         let decoded_snap: RunSnapshot =
             serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
         assert_eq!(decoded_snap.pending_steers, vec![message]);
+    }
+
+    #[test]
+    fn ask_user_requests_events_and_snapshot_round_trip() {
+        use crate::ask_user::{QuestionOption, UserQuestion};
+        let question = UserQuestion {
+            question: "选哪个？".into(),
+            header: "方案".into(),
+            options: vec![
+                QuestionOption { label: "A".into(), description: "方案 A".into() },
+                QuestionOption { label: "B".into(), description: "方案 B".into() },
+            ],
+            multi_select: false,
+        };
+        let pending = PendingQuestionRequest {
+            question_id: "q-1".into(),
+            tool_call_id: "tc-1".into(),
+            questions: vec![question],
+        };
+        let request_event = UiEvent::QuestionRequested {
+            session_id: "s-q".into(),
+            request: pending.clone(),
+        };
+        let wire = UiEventWire::from_ui(&request_event).unwrap();
+        let decoded: UiEventWire =
+            serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
+        match decoded.into_ui() {
+            UiEvent::QuestionRequested { session_id, request } => {
+                assert_eq!(session_id, "s-q");
+                assert_eq!(request, pending);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let snapshot = RunSnapshot {
+            session_id: "s-q".into(),
+            pending_question: Some(pending),
+            ..RunSnapshot::default()
+        };
+        let decoded_snap: RunSnapshot =
+            serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+        assert_eq!(decoded_snap.pending_question, snapshot.pending_question);
+
+        let rpc = Request::AnswerQuestion {
+            session_id: "s-q".into(),
+            question_id: "q-1".into(),
+            answers: vec![QuestionAnswer {
+                selected: vec!["A".into()],
+                custom: None,
+            }],
+        };
+        let decoded_rpc: Request =
+            serde_json::from_str(&serde_json::to_string(&rpc).unwrap()).unwrap();
+        assert!(matches!(decoded_rpc, Request::AnswerQuestion { .. }));
+
+        let resolved = UiEvent::QuestionResolved {
+            session_id: "s-q".into(),
+            question_id: "q-1".into(),
+            resolution: QuestionResolution::Skipped,
+        };
+        let wire = UiEventWire::from_ui(&resolved).unwrap();
+        let decoded: UiEventWire =
+            serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
+        assert!(matches!(
+            decoded.into_ui(),
+            UiEvent::QuestionResolved {
+                resolution: QuestionResolution::Skipped,
+                ..
+            }
+        ));
     }
 
     #[test]

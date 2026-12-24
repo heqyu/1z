@@ -300,6 +300,101 @@ impl OnezApp {
         }
     }
 
+    /// Keeps `question_drafts` aligned with `RunUi::pending_question` (used after snapshots).
+    pub(crate) fn sync_question_drafts(&mut self) {
+        let pending: Vec<(String, &onez_core::ask_user::PendingQuestionRequest)> = self
+            .runs
+            .iter()
+            .filter_map(|(id, run)| run.pending_question.as_ref().map(|q| (id.clone(), q)))
+            .collect();
+        for (id, request) in pending {
+            let needs_reset = self
+                .question_drafts
+                .get(&id)
+                .is_none_or(|draft| draft.question_id != request.question_id);
+            if needs_reset {
+                self.question_drafts
+                    .insert(id, super::QuestionDraft::from_request(request));
+            }
+        }
+        self.question_drafts.retain(|id, draft| {
+            self.runs
+                .get(id)
+                .and_then(|run| run.pending_question.as_ref())
+                .is_some_and(|q| q.question_id == draft.question_id)
+        });
+    }
+
+    /// Submits the current question card's answers to the daemon.
+    pub fn submit_question_answers(&mut self) {
+        let Some(session_id) = self.active_session_id() else {
+            return;
+        };
+        if self.question_submitting.contains(&session_id) {
+            return;
+        }
+        let Some(request) = self
+            .runs
+            .get(&session_id)
+            .and_then(|run| run.pending_question.clone())
+        else {
+            return;
+        };
+        let answers = self
+            .question_drafts
+            .get(&session_id)
+            .and_then(|draft| draft.answers(&request.questions));
+        let Some(answers) = answers else {
+            return;
+        };
+        let Some(service) = &self.service else {
+            return;
+        };
+        self.question_submitting.insert(session_id.clone());
+        if let Err(err) = service.answer_question(&session_id, &request.question_id, answers) {
+            self.question_submitting.remove(&session_id);
+            if err.contains("已处理") || err.contains("已失效") {
+                if let Some(run) = self.runs.get_mut(&session_id) {
+                    run.pending_question = None;
+                }
+            } else {
+                self.pending_toast = Some(format!("提交回答失败：{err}"));
+            }
+        }
+    }
+
+    /// Skips the active question batch so the model decides on its own.
+    pub fn skip_question(&mut self) {
+        let Some(session_id) = self.active_session_id() else {
+            return;
+        };
+        if self.question_submitting.contains(&session_id) {
+            return;
+        }
+        let Some(question_id) = self
+            .runs
+            .get(&session_id)
+            .and_then(|run| run.pending_question.as_ref())
+            .map(|q| q.question_id.clone())
+        else {
+            return;
+        };
+        let Some(service) = &self.service else {
+            return;
+        };
+        self.question_submitting.insert(session_id.clone());
+        if let Err(err) = service.skip_question(&session_id, &question_id) {
+            self.question_submitting.remove(&session_id);
+            if err.contains("已处理") || err.contains("已失效") {
+                if let Some(run) = self.runs.get_mut(&session_id) {
+                    run.pending_question = None;
+                }
+            } else {
+                self.pending_toast = Some(format!("跳过问题失败：{err}"));
+            }
+        }
+    }
+
     pub fn abort_active(&mut self) {
         let Some(session_id) = self.active_session_id() else {
             return;

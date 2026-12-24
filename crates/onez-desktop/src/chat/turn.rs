@@ -430,6 +430,24 @@ fn activity_steps(
         running_tool: bool,
     }
 
+    if let Some(pending) = run.and_then(|run| run.pending_question.as_ref()) {
+        let previous = pending
+            .questions
+            .first()
+            .map(|q| (IconName::MessageCircle, format!("等待你回答：{}", q.header)));
+        let label = if pending.questions.len() > 1 {
+            format!("等待你回答 {} 个问题…", pending.questions.len())
+        } else {
+            format!("等待你回答：{}", pending.questions[0].header)
+        };
+        return (
+            previous.map(|(icon, text)| ActivityStep { icon, text }),
+            ActivityStep {
+                icon: IconName::MessageCircle,
+                text: label,
+            },
+        );
+    }
     let mut steps: Vec<Step> = Vec::new();
     let mut live_last: Option<usize> = None;
     for (message, _, live) in entries {

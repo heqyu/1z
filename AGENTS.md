@@ -16,7 +16,7 @@
 | --- | --- |
 | 发送、排队、停止 | 内核 `agent.rs` 的 `AgentService`，再看 `agent/{runner,queue}.rs` |
 | 多客户端、会话落盘、重连 | 内核 `daemon/{protocol,client,lifecycle}.rs`、`daemon/server/{transport,requests,coordinator}.rs` 和 `session.rs` |
-| 模式、提示词、工具 | 内核 `mode.rs`、`prompt.rs`、`agent/{context,tools}.rs`、`tools.rs`、`mcp.rs` 与仓库根目录 `prompts/modes/` |
+| 模式、提示词、工具 | 内核 `mode.rs`、`prompt.rs`、`agent/{context,tools}.rs`、`tools.rs`、`ask_user.rs`、`mcp.rs` 与仓库根目录 `prompts/modes/` |
 | 模型、预算与摘要 | 内核 `config.rs`、`compact.rs`、`request_trace.rs`，桌面 `app/models.rs` |
 | 桌面状态、发送与事件 | `app.rs` 的 `OnezApp`，再查 `app/{state,sessions,runs,events,modes,commands}.rs` |
 | 界面与设置 | 桌面 `app/shell.rs`、`sidebar.rs`、`chat/`、`inspector/`、`views/` |

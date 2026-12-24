@@ -112,7 +112,9 @@ impl SettingsSection {
     /// Extra search terms besides the section title.
     pub fn keywords(self) -> &'static str {
         match self {
-            SettingsSection::General => "general 名称 显示名称 diff 编辑器 editor 打开文件 工作区 目录 通用",
+            SettingsSection::General => {
+                "general 名称 显示名称 diff 编辑器 editor 打开文件 工作区 目录 通用"
+            }
             SettingsSection::Appearance => "appearance 字体 主题 外观 颜色",
             SettingsSection::Model => {
                 "model 模型 上下文窗口 思考强度 review 审查 subagent 子智能体"
@@ -332,6 +334,8 @@ pub struct RunUi {
     /// transcript before the next model call.
     pub pending_steers: Vec<AgentMessage>,
     pub retry_notice: Option<String>,
+    /// Batch of `AskUserQuestion` items currently waiting for user input.
+    pub pending_question: Option<onez_core::ask_user::PendingQuestionRequest>,
     /// Recent `(timestamp_ms, output_tokens)` samples from the current streaming reply.
     pub stream_samples: VecDeque<(i64, u64)>,
     /// Live streaming output generation speed in tokens/second while an assistant reply streams.
@@ -468,6 +472,53 @@ fn assistant_output_tokens(message: &AssistantMessage) -> u64 {
         }
     }
     total
+}
+
+/// Local form state for the active session's `AskUserQuestion` card.
+#[derive(Debug, Clone, Default)]
+pub struct QuestionDraft {
+    pub question_id: String,
+    /// Selected option indices per question.
+    pub selected: Vec<Vec<usize>>,
+    /// Free-text input per question (custom answer or supplementary note).
+    pub custom: Vec<String>,
+}
+
+impl QuestionDraft {
+    pub fn from_request(request: &onez_core::ask_user::PendingQuestionRequest) -> Self {
+        Self {
+            question_id: request.question_id.clone(),
+            selected: vec![Vec::new(); request.questions.len()],
+            custom: vec![String::new(); request.questions.len()],
+        }
+    }
+
+    /// Builds the answer vector for submission, if every required question has at least one
+    /// selection or non-empty custom text.
+    pub fn answers(
+        &self,
+        questions: &[onez_core::ask_user::UserQuestion],
+    ) -> Option<Vec<onez_core::ask_user::QuestionAnswer>> {
+        let mut answers = Vec::with_capacity(questions.len());
+        for (index, question) in questions.iter().enumerate() {
+            let selected: Vec<String> = self
+                .selected
+                .get(index)?
+                .iter()
+                .filter_map(|&i| question.options.get(i).map(|o| o.label.clone()))
+                .collect();
+            let custom = self
+                .custom
+                .get(index)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if selected.is_empty() && custom.is_none() {
+                return None;
+            }
+            answers.push(onez_core::ask_user::QuestionAnswer { selected, custom });
+        }
+        Some(answers)
+    }
 }
 
 /// One item in the composer's `/` completion popup: a built-in command or a skill.

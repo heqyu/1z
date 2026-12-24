@@ -97,8 +97,25 @@ impl AgentService {
         Ok(())
     }
 
+    /// Answers a pending `AskUserQuestion` batch for `session_id`.
+    pub fn answer_question(
+        &self,
+        session_id: &str,
+        question_id: &str,
+        answers: Vec<crate::ask_user::QuestionAnswer>,
+    ) -> Result<(), String> {
+        self.questions.answer(session_id, question_id, answers)
+    }
+
+    /// Skips a pending `AskUserQuestion` batch so the model decides on its own.
+    pub fn skip_question(&self, session_id: &str, question_id: &str) -> Result<(), String> {
+        self.questions.skip(session_id, question_id)
+    }
+
     /// Stops the active run and discards any pending steering messages.
     pub fn abort(&self, session_id: &str) -> Result<(), String> {
+        // Wake a question waiter immediately in addition to cancelling the agent token.
+        self.questions.cancel_session(session_id);
         let handle = self.handle(session_id)?;
         let agent = {
             let mut state = handle

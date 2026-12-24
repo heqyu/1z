@@ -56,6 +56,8 @@ impl Sessions {
             Request::StartRun { session_id, .. }
             | Request::SteerMessage { session_id, .. }
             | Request::Abort { session_id }
+            | Request::AnswerQuestion { session_id, .. }
+            | Request::SkipQuestion { session_id, .. }
             | Request::SetSessionMcp { session_id, .. }
             | Request::SetSessionSkills { session_id, .. }
             | Request::SetSessionModelConfig { session_id, .. }
@@ -96,6 +98,12 @@ impl Sessions {
                     return Err("该会话正在运行中，请先停止任务".into());
                 }
                 (
+                    Idle | Compacting,
+                    Request::AnswerQuestion { .. } | Request::SkipQuestion { .. },
+                ) => {
+                    return Err("当前会话没有正在等待回答的问题".into());
+                }
+                (
                     Compacting,
                     Request::StartRun { .. }
                     | Request::CompactSession { .. }
@@ -126,6 +134,8 @@ impl Sessions {
             | UiEvent::SessionGoalCleared { session_id, .. }
             | UiEvent::ModeStateChanged { session_id, .. }
             | UiEvent::TodosUpdated { session_id, .. }
+            | UiEvent::QuestionRequested { session_id, .. }
+            | UiEvent::QuestionResolved { session_id, .. }
             | UiEvent::Steered { session_id, .. }
             | UiEvent::TraceUpdated { session_id, .. }
             | UiEvent::CompactionStarted { session_id, .. }
@@ -219,6 +229,70 @@ mod tests {
             sessions.event(&compacted(id), |_, deleted| finished.push((id, deleted)));
         }
         assert_eq!(finished, [("a", true), ("b", false)]);
+        assert!(sessions.slots.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn answer_question_requires_running_slot_and_never_revives_deleted() {
+        use crate::ask_user::QuestionAnswer;
+        let sessions = Sessions::default();
+        let answer = || Request::AnswerQuestion {
+            session_id: "q-slot".into(),
+            question_id: "q1".into(),
+            answers: vec![QuestionAnswer::default()],
+        };
+        assert!(sessions.request(answer(), |_| Ok(Response::Ok)).is_err());
+        assert!(sessions.slots.lock().unwrap().is_empty());
+
+        sessions
+            .request(
+                Request::StartRun {
+                    session_id: "q-slot".into(),
+                    workspace: std::path::PathBuf::from("."),
+                    text: "hi".into(),
+                    images: Vec::new(),
+                    mcp_overrides: Default::default(),
+                    disabled_skills: Vec::new(),
+                    rewind_to: None,
+                    model_config: crate::config::SessionModelConfig::default(),
+                    mode: None,
+                },
+                |_| Ok(Response::Ok),
+            )
+            .unwrap();
+        sessions.request(answer(), |_| Ok(Response::Ok)).unwrap();
+
+        // Deleting while running blocks late answers until the terminal event arrives.
+        sessions
+            .request(
+                Request::DeleteSession {
+                    session_id: "q-slot".into(),
+                },
+                |_| Ok(Response::Ok),
+            )
+            .unwrap();
+        assert!(sessions.request(answer(), |_| Ok(Response::Ok)).is_err());
+        sessions.event(
+            &UiEvent::QuestionRequested {
+                session_id: "q-slot".into(),
+                request: crate::ask_user::PendingQuestionRequest {
+                    question_id: "q1".into(),
+                    tool_call_id: "t1".into(),
+                    questions: Vec::new(),
+                },
+            },
+            |_, _| panic!("deleted run must not emit question events"),
+        );
+        assert!(sessions.slots.lock().unwrap().len() == 1);
+        sessions.event(
+            &UiEvent::RunFinished {
+                session_id: "q-slot".into(),
+                messages: Vec::new(),
+                aborted: true,
+                error: None,
+            },
+            |_, deleted| assert!(deleted),
+        );
         assert!(sessions.slots.lock().unwrap().is_empty());
     }
 

@@ -108,6 +108,7 @@ pub(super) async fn run_loop(
     handle: Arc<RunHandle>,
     request: RunRequest,
     resolver: Resolver,
+    questions: Arc<crate::ask_user::AskUserBroker>,
 ) -> UiEvent {
     let RunRequest {
         session_id,
@@ -264,6 +265,7 @@ pub(super) async fn run_loop(
             &session_id,
             mode,
             subagent_runtime,
+            questions.clone(),
         );
         if mode.uses_mcp() {
             let mcp_auth = paths.mcp_auth_file();

@@ -19,9 +19,16 @@ impl OnezApp {
         let mut cancel_edit = false;
         let mut remove_image: Option<usize> = None;
 
-        // Enter: send when idle, or steer into the running turn while active.
+        let question_pending = self.active_session_id().is_some_and(|id| {
+            self.runs
+                .get(&id)
+                .is_some_and(|run| run.pending_question.is_some())
+        });
+
+        // Enter: send when idle, or steer into the running turn while active. Suppressed while a
+        // question card is open so Enter in a custom-answer box does not inject a steer.
         let composing = !ui.input().preedit.is_empty();
-        if !composing && ui.input().keys.contains(&Key::Enter) {
+        if !question_pending && !composing && ui.input().keys.contains(&Key::Enter) {
             let ctrl = ui.input().command;
             let shift = ui.input().shift;
             if !shift
@@ -143,8 +150,13 @@ impl OnezApp {
                             .multiline(2)
                             .max_rows(8)
                             .unframed()
-                            .placeholder("一起改变世界，/ 调用技能与指令")
+                            .placeholder(if question_pending {
+                                "当前正在等待你的回答，请在上方问题卡片中选择"
+                            } else {
+                                "一起改变世界，/ 调用技能与指令"
+                            })
                             .aria_label("输入消息")
+                            .disabled(question_pending)
                             .w_fill()
                             .response();
                         let pasted = resp.pasted();
@@ -222,7 +234,18 @@ impl OnezApp {
                                 .tooltip("选择模型")
                                 .response();
                             self.model_menu(ui, &trigger);
-                            if running_again {
+                            if question_pending {
+                                if ui
+                                    .button("停止")
+                                    .icon(IconName::Stop)
+                                    .icon_only()
+                                    .small()
+                                    .tooltip("停止当前任务 (Esc)")
+                                    .clicked()
+                                {
+                                    self.abort_active();
+                                }
+                            } else if running_again {
                                 let has_text = !self.input.trim().is_empty();
                                 if has_text
                                     && ui

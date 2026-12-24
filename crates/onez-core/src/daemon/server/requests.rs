@@ -134,6 +134,23 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
             state.service.abort(&session_id)?;
             Ok(Response::Ok)
         }
+        Request::AnswerQuestion {
+            session_id,
+            question_id,
+            answers,
+        } => {
+            state
+                .service
+                .answer_question(&session_id, &question_id, answers)?;
+            Ok(Response::Ok)
+        }
+        Request::SkipQuestion {
+            session_id,
+            question_id,
+        } => {
+            state.service.skip_question(&session_id, &question_id)?;
+            Ok(Response::Ok)
+        }
         Request::UpdateConfig { config } => {
             state.service.update_config(config);
             Ok(Response::Ok)

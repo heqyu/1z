@@ -272,7 +272,15 @@ pub fn builtin_tool_schema_tokens_for(
     mode: WorkMode,
 ) -> u64 {
     let notify: Notify = Arc::new(|_| {});
-    let tools = build_tools(paths, workspace, &notify, "", mode, None);
+    let tools = build_tools(
+        paths,
+        workspace,
+        &notify,
+        "",
+        mode,
+        None,
+        std::sync::Arc::new(crate::ask_user::AskUserBroker::default()),
+    );
     tools
         .iter()
         .filter_map(|tool| serde_json::to_string(tool.schema()).ok())

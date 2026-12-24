@@ -54,6 +54,7 @@ struct LiveTraceState {
     pending_first_token_ms: Option<u64>,
     active_tools: usize,
     tool_started_ms: Option<u64>,
+    question_wait_started_ms: Option<u64>,
     /// 1-based number of the turn being recorded, 0 while no turn is active.
     turn_number: u64,
     turn_model_ms: u64,
@@ -73,6 +74,7 @@ impl LiveTraceState {
         self.turn_number = turn_number;
         self.turn_model_ms = 0;
         self.turn_tool_ms = 0;
+        self.question_wait_started_ms = None;
         self.turn_first_reply_ms = None;
         self.turn_first_token_ms = None;
         self.turn_events.clear();
@@ -151,6 +153,10 @@ impl LiveTraceState {
             trace.tool_ms = trace.tool_ms.saturating_add(elapsed);
             self.turn_tool_ms = self.turn_tool_ms.saturating_add(elapsed);
             self.active_tools = 0;
+            changed = true;
+        }
+        if let Some(start) = self.question_wait_started_ms.take() {
+            trace.wait_user_ms = trace.wait_user_ms.saturating_add(now.saturating_sub(start));
             changed = true;
         }
         if changed {
@@ -659,6 +665,7 @@ fn coordinate(
                     run.streaming = None;
                     run.tools.clear();
                     run.retry_notice = None;
+                    run.pending_question = None;
                     if *aborted || error.is_some() {
                         run.pending_steers.clear();
                     } else {
@@ -726,6 +733,49 @@ fn coordinate(
                 }],
                 |_| {},
             );
+        }
+        UiEvent::QuestionRequested {
+            session_id,
+            request,
+        } => {
+            traces
+                .entry(session_id.clone())
+                .or_default()
+                .question_wait_started_ms = Some(now);
+            hub.mutate_and_send_all(wire.into_iter().collect(), |state| {
+                if let Some(run) = state.runs.get_mut(session_id) {
+                    run.pending_question = Some(request.clone());
+                }
+            });
+        }
+        UiEvent::QuestionResolved {
+            session_id,
+            question_id,
+            ..
+        } => {
+            let mut events: Vec<UiEventWire> = wire.into_iter().collect();
+            let started = traces
+                .get_mut(session_id)
+                .and_then(|live| live.question_wait_started_ms.take());
+            if let (Some(start), Some(handle)) = (started, hub.active_session(session_id)) {
+                let mut session = lock_session(&handle);
+                let elapsed = now.saturating_sub(start);
+                session.trace.wait_user_ms = session.trace.wait_user_ms.saturating_add(elapsed);
+                if store_guard(store).save_meta(&mut session).is_ok() {
+                    events.push(trace_updated_event(&session));
+                }
+            }
+            hub.mutate_and_send_all(events, |state| {
+                if let Some(run) = state.runs.get_mut(session_id) {
+                    if run
+                        .pending_question
+                        .as_ref()
+                        .is_some_and(|pending| &pending.question_id == question_id)
+                    {
+                        run.pending_question = None;
+                    }
+                }
+            });
         }
         UiEvent::RunFailed { session_id, .. } => {
             let mut live = traces.remove(session_id);

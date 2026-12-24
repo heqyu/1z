@@ -6376,3 +6376,269 @@ fn clicking_a_link_passes_the_line_to_a_winc_style_editor() {
     }
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn ask_user_question_card_submits_choices_and_custom_text_end_to_end() {
+    use rpi_ai::providers::faux::FauxStep;
+    use rpi_ai::types::ToolCallType;
+
+    let (root, paths) = setup("ask-user-submit", false);
+    let mut call_msg = AssistantMessage::empty(Api::OpenaiCompletions, "faux", "faux-model", 1);
+    call_msg.stop_reason = StopReason::ToolUse;
+    call_msg.content = vec![Content::ToolCall(onez_core::types::ToolCall {
+        kind: ToolCallType,
+        id: "ask-ui-1".into(),
+        name: onez_core::ask_user::ASK_USER_QUESTION_TOOL.into(),
+        arguments: serde_json::json!({
+            "questions": [
+                {
+                    "question": "选择缓存实现？",
+                    "header": "缓存",
+                    "multiSelect": false,
+                    "options": [
+                        { "label": "内存缓存", "description": "轻量" },
+                        { "label": "Redis", "description": "共享" }
+                    ]
+                },
+                {
+                    "question": "同步到哪些端？",
+                    "header": "端",
+                    "multiSelect": true,
+                    "options": [
+                        { "label": "桌面端", "description": "桌面" },
+                        { "label": "CLI", "description": "终端" }
+                    ]
+                }
+            ]
+        }),
+        thought_signature: None,
+        namespace: None,
+        recorded: None,
+    })];
+    let script = FauxScript::new();
+    script.set_responses(vec![
+        FauxStep::Message(call_msg),
+        FauxStep::Message(rpi_ai::providers::faux::faux_assistant_message(
+            "ANSWERED OK",
+            StopReason::Stop,
+        )),
+    ]);
+    let app = app_with_faux(paths, script);
+    let mut harness = Harness::with(Setup::new().size(1280, 860), app);
+    harness.frame();
+
+    harness.click(Role::MultilineTextInput, "输入消息");
+    harness.type_text("需要确认方案");
+    harness.key(Key::Enter);
+
+    assert!(pump(&mut harness, Duration::from_secs(8), |app| {
+        app.session
+            .as_ref()
+            .and_then(|s| app.runs.get(&s.id))
+            .is_some_and(|run| run.pending_question.is_some())
+    }), "question card became pending");
+    harness.frame();
+
+    assert!(harness.find(Role::Label, "1z 向你提问（共 2 题）").is_some());
+    assert!(harness
+        .get(Role::MultilineTextInput, "输入消息")
+        .node
+        .is_disabled());
+
+    harness.click(Role::RadioButton, "Redis");
+    harness.frame();
+    harness.click(Role::CheckBox, "桌面端");
+    harness.click(Role::CheckBox, "CLI");
+    harness.frame();
+
+    assert!(harness.find(Role::Button, "提交回答").is_some());
+    harness.click(Role::Button, "提交回答");
+
+    let session_id = harness.app.session.as_ref().unwrap().id.clone();
+    assert!(pump(&mut harness, Duration::from_secs(10), |app| {
+        !app.is_running(&session_id) && last_assistant_text(app).contains("ANSWERED OK")
+    }), "run finishes after answers are submitted");
+
+    let saved = harness.app.store.load(&session_id).unwrap();
+    let tool_text: String = saved
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            AgentMessage::ToolResult(tool) => Some(
+                tool.content
+                    .iter()
+                    .filter_map(|b| match b {
+                        Content::Text(t) => Some(t.text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert!(tool_text.contains("Redis"), "tool result: {tool_text}");
+    assert!(tool_text.contains("桌面端、CLI"), "tool result: {tool_text}");
+    harness.frame();
+    assert!(harness.find(Role::Label, "1z 向你提问（共 2 题）").is_none());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn ask_user_question_card_supports_custom_text_and_skip() {
+    use rpi_ai::providers::faux::FauxStep;
+    use rpi_ai::types::ToolCallType;
+
+    let (root, paths) = setup("ask-user-custom-skip", false);
+    let make_call = |id: &str, header: &str, question: &str| {
+        let mut msg = AssistantMessage::empty(Api::OpenaiCompletions, "faux", "faux-model", 1);
+        msg.stop_reason = StopReason::ToolUse;
+        msg.content = vec![Content::ToolCall(onez_core::types::ToolCall {
+            kind: ToolCallType,
+            id: id.into(),
+            name: onez_core::ask_user::ASK_USER_QUESTION_TOOL.into(),
+            arguments: serde_json::json!({
+                "questions": [{
+                    "question": question,
+                    "header": header,
+                    "options": [
+                        { "label": "简洁", "description": "少装饰" },
+                        { "label": "丰富", "description": "动画多" }
+                    ]
+                }]
+            }),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        })];
+        FauxStep::Message(msg)
+    };
+    let script = FauxScript::new();
+    script.set_responses(vec![
+        make_call("ask-ui-custom", "风格", "想要什么风格？"),
+        FauxStep::Message(rpi_ai::providers::faux::faux_assistant_message(
+            "CUSTOM RECEIVED",
+            StopReason::Stop,
+        )),
+        make_call("ask-ui-skip", "跳过", "跳过测试？"),
+        FauxStep::Message(rpi_ai::providers::faux::faux_assistant_message(
+            "SKIP RECEIVED",
+            StopReason::Stop,
+        )),
+    ]);
+    let app = app_with_faux(paths, script);
+    let mut harness = Harness::with(Setup::new().size(1280, 820), app);
+    harness.frame();
+
+    harness.click(Role::MultilineTextInput, "输入消息");
+    harness.type_text("问风格");
+    harness.key(Key::Enter);
+    assert!(pump(&mut harness, Duration::from_secs(8), |app| {
+        app.session
+            .as_ref()
+            .and_then(|s| app.runs.get(&s.id))
+            .is_some_and(|run| run.pending_question.is_some())
+    }));
+    harness.frame();
+
+    harness.click(Role::TextInput, "自定义回答 · 风格");
+    harness.type_text("混合风格，带一点动效");
+    harness.frame();
+    harness.click(Role::Button, "提交回答");
+
+    let session_id = harness.app.session.as_ref().unwrap().id.clone();
+    assert!(pump(&mut harness, Duration::from_secs(10), |app| {
+        !app.is_running(&session_id) && last_assistant_text(app).contains("CUSTOM RECEIVED")
+    }));
+
+    harness.click(Role::MultilineTextInput, "输入消息");
+    harness.type_text("再问一下");
+    harness.key(Key::Enter);
+    assert!(pump(&mut harness, Duration::from_secs(8), |app| {
+        app.runs
+            .get(&session_id)
+            .and_then(|r| r.pending_question.as_ref())
+            .is_some_and(|q| q.questions[0].header == "跳过")
+    }));
+    harness.frame();
+    harness.click(Role::Button, "跳过");
+    assert!(pump(&mut harness, Duration::from_secs(10), |app| {
+        !app.is_running(&session_id) && last_assistant_text(app).contains("SKIP RECEIVED")
+    }));
+
+    let saved = harness.app.store.load(&session_id).unwrap();
+    let skip_result_text: String = saved
+        .messages
+        .iter()
+        .filter_map(|m| match m {
+            AgentMessage::ToolResult(tool) if tool.tool_call_id == "ask-ui-skip" => Some(
+                tool.content
+                    .iter()
+                    .filter_map(|b| match b {
+                        Content::Text(t) => Some(t.text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert!(skip_result_text.contains("skip"), "skip result: {skip_result_text}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn ask_user_question_card_dismisses_when_run_is_aborted() {
+    use rpi_ai::providers::faux::FauxStep;
+    use rpi_ai::types::ToolCallType;
+
+    let (root, paths) = setup("ask-user-esc-abort", false);
+    let mut call_msg = AssistantMessage::empty(Api::OpenaiCompletions, "faux", "faux-model", 1);
+    call_msg.stop_reason = StopReason::ToolUse;
+    call_msg.content = vec![Content::ToolCall(onez_core::types::ToolCall {
+        kind: ToolCallType,
+        id: "ask-ui-abort".into(),
+        name: onez_core::ask_user::ASK_USER_QUESTION_TOOL.into(),
+        arguments: serde_json::json!({
+            "questions": [{
+                "question": "继续执行？",
+                "header": "确认",
+                "options": [
+                    { "label": "继续", "description": "继续" },
+                    { "label": "停止", "description": "停止" }
+                ]
+            }]
+        }),
+        thought_signature: None,
+        namespace: None,
+        recorded: None,
+    })];
+    let script = FauxScript::new();
+    script.set_responses(vec![FauxStep::Message(call_msg)]);
+    let app = app_with_faux(paths, script);
+    let mut harness = Harness::with(Setup::new().size(1280, 820), app);
+    harness.frame();
+
+    harness.click(Role::MultilineTextInput, "输入消息");
+    harness.type_text("问我然后中止");
+    harness.key(Key::Enter);
+    assert!(pump(&mut harness, Duration::from_secs(8), |app| {
+        app.session
+            .as_ref()
+            .and_then(|s| app.runs.get(&s.id))
+            .is_some_and(|run| run.pending_question.is_some())
+    }));
+    harness.frame();
+    assert!(harness.find(Role::Label, "1z 向你提问").is_some());
+
+    harness.key(Key::Escape);
+    let session_id = harness.app.session.as_ref().unwrap().id.clone();
+    assert!(pump(&mut harness, Duration::from_secs(10), |app| {
+        !app.is_running(&session_id)
+    }), "Esc aborts run while waiting on question");
+    harness.frame();
+    assert!(harness.find(Role::Label, "1z 向你提问").is_none());
+    assert!(harness.app.question_drafts.get(&session_id).is_none());
+    let _ = fs::remove_dir_all(root);
+}

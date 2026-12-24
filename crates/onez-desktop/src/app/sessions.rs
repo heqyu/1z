@@ -31,7 +31,7 @@ impl OnezApp {
     /// Sidebar presentation status of a conversation.
     pub fn session_status(&self, id: &str) -> Option<SessionStatus> {
         if let Some(run) = self.runs.get(id) {
-            return Some(if run.is_waiting() {
+            return Some(if run.pending_question.is_some() || run.is_waiting() {
                 SessionStatus::Waiting
             } else {
                 SessionStatus::Running
@@ -277,6 +277,8 @@ impl OnezApp {
             self.drafts.remove(id);
         }
         self.runs.remove(id);
+        self.question_drafts.remove(id);
+        self.question_submitting.remove(id);
         self.run_errors.remove(id);
         self.completed_unread.remove(id);
         self.compacting.remove(id);

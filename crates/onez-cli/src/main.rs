@@ -1,12 +1,13 @@
 //! Minimal CLI frontend sharing the daemon protocol with the desktop UI.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use onez_core::ask_user::{QuestionAnswer, UserQuestion};
 use onez_core::daemon::{
-    connect_or_spawn, stop_daemon, DaemonClient, PushEvent, Request, Response,
+    connect_or_spawn, stop_daemon, DaemonClient, PendingQuestionRequest, PushEvent, Request, Response,
 };
 use onez_core::session::Session;
 use onez_core::types::{AgentMessage, Content};
@@ -82,6 +83,119 @@ fn cmd_list(client: &DaemonClient) -> Result<(), String> {
     Ok(())
 }
 
+/// Parses a terminal reply for one question. `None` means the user chose to skip the batch.
+fn parse_cli_answer(raw: &str, question: &UserQuestion) -> Option<QuestionAnswer> {
+    let trimmed = raw.trim();
+    if matches!(trimmed.to_ascii_lowercase().as_str(), "s" | "skip" | "/skip") {
+        return None;
+    }
+    if trimmed.is_empty() {
+        return Some(QuestionAnswer::default());
+    }
+    let mut selected = Vec::new();
+    let mut all_indices = !trimmed.is_empty();
+    for part in trimmed.split([',', '，', '、', ' ']).filter(|p| !p.is_empty()) {
+        match part.parse::<usize>() {
+            Ok(n) if n >= 1 && n <= question.options.len() => {
+                let label = question.options[n - 1].label.clone();
+                if !selected.contains(&label) {
+                    selected.push(label);
+                }
+            }
+            _ => {
+                all_indices = false;
+                break;
+            }
+        }
+    }
+    if all_indices && !selected.is_empty() {
+        if !question.multi_select && selected.len() > 1 {
+            selected.truncate(1);
+        }
+        return Some(QuestionAnswer {
+            selected,
+            custom: None,
+        });
+    }
+    Some(QuestionAnswer {
+        selected: Vec::new(),
+        custom: Some(trimmed.to_string()),
+    })
+}
+
+fn read_stdin_line(prompt: &str) -> Option<String> {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
+    }
+}
+
+/// Interactively prompts for a `AskUserQuestion` batch on the terminal. Handles EOF by skipping
+/// so non-interactive / piped runs never hang forever.
+fn prompt_question_on_terminal(
+    client: &DaemonClient,
+    session_id: &str,
+    request: &PendingQuestionRequest,
+) -> Result<(), String> {
+    println!("\n1z 向你提问：");
+    let mut answers = Vec::with_capacity(request.questions.len());
+    for (index, question) in request.questions.iter().enumerate() {
+        println!("  [{}] {}", question.header, question.question);
+        for (i, option) in question.options.iter().enumerate() {
+            if option.description.trim().is_empty() {
+                println!("    {}) {}", i + 1, option.label);
+            } else {
+                println!("    {}) {} — {}", i + 1, option.label, option.description);
+            }
+        }
+        let hint = if question.multi_select {
+            format!(
+                "  第 {}/{} 题（可多选，逗号分隔序号；自定义答案直接输入文字；回车跳过本题；s 跳过整批）: ",
+                index + 1,
+                request.questions.len()
+            )
+        } else {
+            format!(
+                "  第 {}/{} 题（输入序号 1-{}；或自定义文字；回车跳过本题；s 跳过整批）: ",
+                index + 1,
+                request.questions.len(),
+                question.options.len()
+            )
+        };
+        match read_stdin_line(&hint) {
+            Some(line) => match parse_cli_answer(&line, question) {
+                Some(answer) => answers.push(answer),
+                None => {
+                    return skip_pending(client, session_id, &request.question_id);
+                }
+            },
+            None => {
+                eprintln!("\n（标准输入已关闭，自动跳过本次提问）");
+                return skip_pending(client, session_id, &request.question_id);
+            }
+        }
+    }
+    match client.answer_question(session_id, &request.question_id, answers) {
+        Ok(()) => Ok(()),
+        Err(err) if err.contains("已处理") || err.contains("已失效") => {
+            println!("  （该问题已在其他客户端作答或已结束，继续运行）");
+            Ok(())
+        }
+        Err(err) => Err(format!("提交回答失败：{err}")),
+    }
+}
+
+fn skip_pending(client: &DaemonClient, session_id: &str, question_id: &str) -> Result<(), String> {
+    match client.skip_question(session_id, question_id) {
+        Ok(()) => Ok(()),
+        Err(err) if err.contains("已处理") || err.contains("已失效") => Ok(()),
+        Err(err) => Err(format!("跳过提问失败：{err}")),
+    }
+}
+
 fn run_turn(
     client: &DaemonClient,
     session: &Session,
@@ -95,6 +209,7 @@ fn run_turn(
     let _subscription = client.subscribe_scoped(move |push| {
         let _ = tx.send(push);
     })?;
+    let mut handled_question_ids: Vec<String> = Vec::new();
     client.start_run_in_mode(
         &session_id,
         workspace,
@@ -108,10 +223,37 @@ fn run_turn(
     )?;
     loop {
         match rx.recv_timeout(Duration::from_secs(300)) {
-            Ok(PushEvent::Snapshot(_)) => {}
+            Ok(PushEvent::Snapshot(snapshot)) => {
+                for run in &snapshot.runs {
+                    if run.session_id == session_id {
+                        if let Some(request) = &run.pending_question {
+                            if !handled_question_ids.contains(&request.question_id) {
+                                handled_question_ids.push(request.question_id.clone());
+                                prompt_question_on_terminal(client, &session_id, request)?;
+                            }
+                        }
+                    }
+                }
+            }
             Ok(PushEvent::Event(wire)) => {
                 use onez_core::daemon::{UiEventWire, WireAgentEvent};
                 match wire {
+                    UiEventWire::QuestionRequested {
+                        session_id: sid,
+                        request,
+                    } if sid == session_id => {
+                        if !handled_question_ids.contains(&request.question_id) {
+                            handled_question_ids.push(request.question_id.clone());
+                            prompt_question_on_terminal(client, &session_id, &request)?;
+                        }
+                    }
+                    UiEventWire::QuestionResolved {
+                        session_id: sid,
+                        question_id,
+                        ..
+                    } if sid == session_id => {
+                        handled_question_ids.retain(|id| id != &question_id);
+                    }
                     UiEventWire::TurnStarted { session_id: sid, text } if sid == session_id => {
                         println!("> {text}");
                     }
@@ -311,15 +453,8 @@ fn cmd_chat(client: &DaemonClient, args: &[String]) -> Result<(), String> {
         mode.unwrap_or(session.mode).id()
     );
 
-    let stdin = std::io::stdin();
-    let mut lines = stdin.lock().lines();
-    loop {
-        print!("\n> ");
-        let _ = std::io::stdout().flush();
-        let Some(line) = lines.next() else {
-            break;
-        };
-        let line = line.map_err(|err| format!("读取输入失败：{err}"))?;
+    while let Some(line) = read_stdin_line("\n> ") {
+        let line = line.as_str();
         let input = line.trim();
         if input.is_empty() {
             continue;
@@ -433,5 +568,59 @@ fn main() {
     if let Err(err) = result {
         eprintln!("1z-cli: {err}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use onez_core::ask_user::QuestionOption;
+
+    fn question(multi: bool) -> UserQuestion {
+        UserQuestion {
+            question: "选哪个？".into(),
+            header: "选择".into(),
+            multi_select: multi,
+            options: vec![
+                QuestionOption {
+                    label: "Alpha".into(),
+                    description: String::new(),
+                },
+                QuestionOption {
+                    label: "Beta".into(),
+                    description: String::new(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn parses_indices_custom_and_skip() {
+        assert_eq!(
+            parse_cli_answer("2", &question(false)).unwrap(),
+            QuestionAnswer {
+                selected: vec!["Beta".into()],
+                custom: None,
+            }
+        );
+        assert_eq!(
+            parse_cli_answer("1, 2", &question(true)).unwrap(),
+            QuestionAnswer {
+                selected: vec!["Alpha".into(), "Beta".into()],
+                custom: None,
+            }
+        );
+        assert_eq!(
+            parse_cli_answer("我的自定义方案", &question(false)).unwrap(),
+            QuestionAnswer {
+                selected: Vec::new(),
+                custom: Some("我的自定义方案".into()),
+            }
+        );
+        assert!(parse_cli_answer("s", &question(false)).is_none());
+        assert_eq!(
+            parse_cli_answer("", &question(false)),
+            Some(QuestionAnswer::default())
+        );
     }
 }

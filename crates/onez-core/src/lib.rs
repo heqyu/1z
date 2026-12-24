@@ -17,6 +17,7 @@
 //! - [`markdown`]: a compact Markdown parser for rendering replies
 
 pub mod agent;
+pub mod ask_user;
 pub mod checkpoint;
 pub mod commands;
 pub mod compact;

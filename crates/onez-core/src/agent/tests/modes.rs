@@ -48,19 +48,53 @@ fn ptc_exposes_one_shell_tool_and_no_mcp_section() {
         .into_iter()
         .filter(|name| *name != "subagent")
         .collect();
-    assert_eq!(active_tool_names_for(WorkMode::Blank), collab_without_subagent);
+    assert_eq!(
+        active_tool_names_for(WorkMode::Blank),
+        collab_without_subagent
+    );
 
     let (paths, workspace) = temp_workspace("ptc-tools");
     let notify: Notify = Arc::new(|_| {});
-    let tools = build_tools(&paths, &workspace, &notify, "s-ptc", WorkMode::Ptc, None);
+    let broker = || std::sync::Arc::new(crate::ask_user::AskUserBroker::default());
+    let tools = build_tools(
+        &paths,
+        &workspace,
+        &notify,
+        "s-ptc",
+        WorkMode::Ptc,
+        None,
+        broker(),
+    );
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].schema().name, ptc_shell_tool_name());
-    let collab_tools = build_tools(&paths, &workspace, &notify, "s-collab", WorkMode::Collab, None);
+    let collab_tools = build_tools(
+        &paths,
+        &workspace,
+        &notify,
+        "s-collab",
+        WorkMode::Collab,
+        None,
+        broker(),
+    );
     assert!(collab_tools.len() > 1);
     assert!(collab_tools
         .iter()
         .any(|tool| tool.schema().name == "subagent"));
-    let blank_tools = build_tools(&paths, &workspace, &notify, "s-blank", WorkMode::Blank, None);
+    assert!(collab_tools
+        .iter()
+        .any(|tool| tool.schema().name == crate::ask_user::ASK_USER_QUESTION_TOOL));
+    let blank_tools = build_tools(
+        &paths,
+        &workspace,
+        &notify,
+        "s-blank",
+        WorkMode::Blank,
+        None,
+        broker(),
+    );
+    assert!(blank_tools
+        .iter()
+        .any(|tool| tool.schema().name == crate::ask_user::ASK_USER_QUESTION_TOOL));
     assert!(!blank_tools
         .iter()
         .any(|tool| tool.schema().name == "subagent"));

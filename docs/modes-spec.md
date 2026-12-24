@@ -12,7 +12,7 @@
 
 - 模式 ID 在会话、配置与协议中序列化为小写字符串。
 - 菜单顺序固定为：人机协作、PTC、空白（`WorkMode::MENU_ORDER`）。
-- “全部内置工具”指 `read`、`write`、`edit`、shell（Windows 有 fastsh 时为 `fastsh`，否则 `bash` + `powershell`；其他平台为 `bash`）、`todo_write`、`memory_read` / `memory_write` / `memory_delete` / `memory_list`；只读子智能体 `subagent` 仅在 `collab` 启用（`WorkMode::uses_subagent`）。
+- “全部内置工具”指 `read`、`write`、`edit`、shell（Windows 有 fastsh 时为 `fastsh`，否则 `bash` + `powershell`；其他平台为 `bash`）、`todo_write`、`AskUserQuestion`、`memory_read` / `memory_write` / `memory_delete` / `memory_list`；只读子智能体 `subagent` 仅在 `collab` 启用（`WorkMode::uses_subagent`）。
 - `blank` 保留除 `subagent` 外的完整工具集与 MCP，使它与 `collab` 的差别是系统提示词与不注册带引导提示词的 `subagent`。
 - 会话一旦开始对话（已有消息或正在运行），工作模式即锁定，与工作区行为一致（`can_switch_to` 仅允许 `self == target`）。
 - `blank` 不使用系统提示词（`uses_prompt` 为 false）；`ptc` 不连接 MCP（`uses_mcp` 为 false）；仅 `ptc` 在运行前打工作区快照（`takes_checkpoint` 为 true）；仅 `collab` 注册只读子智能体（`uses_subagent` 为 true）。
@@ -70,12 +70,21 @@ PTC 没有记忆工具，记忆以磁盘上的 Markdown 文件呈现：段落说
 `agent::build_tools(paths, workspace, notify, session_id, mode, subagent_runtime)` 按模式返回工具：
 
 - `ptc`：只返回一个 shell 工具。Windows 上优先 `fastsh`（已安装时），否则 Git Bash 的 `bash`，都没有时为 `powershell`；非 Windows 为 `bash`。名称由 `ptc_shell_tool_name` 给出，与提示词、token 预估共用。
-- `collab`：`read`、`write`、`edit`、shell、`todo_write`、四个记忆工具、`subagent`；再连接已启用的 MCP 工具。`subagent_runtime` 为 `Some` 时使用真实运行时，`None` 时返回仅含相同 schema 的 `schema_only` 实例供 token 估算。
+- `collab`：`read`、`write`、`edit`、shell、`todo_write`、`AskUserQuestion`、四个记忆工具、`subagent`；再连接已启用的 MCP 工具。`subagent_runtime` 为 `Some` 时使用真实运行时，`None` 时返回仅含相同 schema 的 `schema_only` 实例供 token 估算。
 - `blank`：与 `collab` 相同但**不注册** `subagent`（仍连接已启用的 MCP 工具）。
 - PTC 不连接任何 MCP 服务，`DisabledMcps` 等会话设置不生效。
 - `active_tool_names_for(mode)` 给出当前模式实际的工具名列表，用于提示词预览与 token 估算。
 
-### 3.2 只读子智能体 `subagent`
+### 3.2 结构化提问 `AskUserQuestion`
+
+- 实现在 `onez-core/src/ask_user.rs`（`AskUserQuestionTool` + `AskUserBroker`），注册于 `collab` 与 `blank`（PTC 只给 shell），`execution_mode` 为 `Sequential`。
+- 参数 `{ questions: [{ question, header, options: [{ label, description }], multiSelect? }] }`：1–4 题、每题 2–4 个选项，校验 `header` 唯一、选项 `label` 唯一且不与内置的自定义入口冲突（`Other` / `其他` 保留）。
+- 调用 `execute` 时向 `AskUserBroker` 注册一次性 oneshot 等待器，发出 `UiEvent::QuestionRequested`；daemon `coordinator` 把 `PendingQuestionRequest` 写入 `RunSnapshot.pending_question` 并广播 `UiEventWire`，因此前端断线重连仍能恢复问题卡片。
+- 前端通过 `Request::AnswerQuestion { session_id, question_id, answers }` 或 `Request::SkipQuestion` 应答；`lifecycle` 要求会话处于 `Running` 且非删除中，否则直接拒绝，不会重建已删除会话。`AgentService::abort` / 运行结束 / 删除会话 / `AgentService` Drop 都会取消未完成的等待器。
+- 等待期间被取消令牌触发或主动取消时，工具清理 pending 并发出 `QuestionResolved(Cancelled)` 后返回 `AgentError::Abort`（结束本轮）；用户跳过返回说明由模型自行决定；正常作答按问题逐条格式化选择结果与自定义补充返回给模型。等待耗时记录在 `SessionTrace.wait_user_ms`。
+- 提示词触发场景写在 `prompts/modes/collab.md` 的 `## Tools` 列表中（随内置模板 `include_str!` 生效；若用户用 `~/.1z/modes/collab.md` 或 `~/.1z/system.md` 覆盖了模板，则以用户模板为准）。
+
+### 3.3 只读子智能体 `subagent`
 
 - 仅在 `collab` 启用，模型可把大范围代码探索（`kind: "explore"`，默认）或独立审阅（`kind: "review"`）委派给一次性隔离上下文的子智能体；同一轮可并行派发多个，单轮并发上限 4（`SUBAGENT_CONCURRENCY`）。
 - `kind: "review"` 优先使用 `~/.1z/config.json` 中 `subagent.review`（桌面「设置 → 模型 → 代码审查子智能体」）配置的固定模型与思考强度；未配置或模型/凭证不可用时自动回退到父会话当前模型。
@@ -86,7 +95,7 @@ PTC 没有记忆工具，记忆以磁盘上的 Markdown 文件呈现：段落说
 - 执行步骤经 `on_update` 节流推送为工具行进度并随 `ToolExecutionUpdate` 同步到重连快照；子任务 `usage` 与结构化 `details`（`kind` / `model` / `model_calls` / `model_ms` / `tool_calls` / `tool_failures` / `elapsed_ms` / `truncated` / `hit_limit`）写入 `ToolResultMessage`，计入轨迹统计但不计入主会话上下文进度条。
 - 桌面端工具行显示「子智能体」与 `[探索]` / `[审查]` 摘要，展开输出上限放宽至 8000 字符。
 
-### 3.3 技能、记忆与项目指令
+### 3.4 技能、记忆与项目指令
 
 - `blank`：不加载。
 - `collab`：按现有规则注入技能清单、两级记忆索引、项目指令文件与会话目标；会话禁用技能仍然生效。

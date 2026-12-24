@@ -3,6 +3,7 @@
 mod composer;
 mod controls;
 mod process;
+mod question;
 mod transcript;
 mod turn;
 
@@ -173,6 +174,7 @@ impl OnezApp {
                 let (_, anchor) = ui
                     .container(Style::column().w_fill())
                     .children_with_response(|ui| {
+                        self.question_card(ui);
                         self.compaction_banner(ui);
                         self.goal_banner(ui);
                         self.run_snapshot_banner(ui);

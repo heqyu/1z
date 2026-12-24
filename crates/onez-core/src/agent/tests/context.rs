@@ -9,6 +9,7 @@ fn active_tools_include_file_shell_and_memory() {
     assert!(names.contains(&"write"));
     assert!(names.contains(&"edit"));
     assert!(names.contains(&"todo_write"));
+    assert!(names.contains(&crate::ask_user::ASK_USER_QUESTION_TOOL));
     assert!(names.contains(&"memory_read"));
     assert!(names.contains(&"memory_write"));
     assert!(names.contains(&"memory_delete"));
@@ -26,6 +27,20 @@ fn active_tools_include_file_shell_and_memory() {
     }
     #[cfg(not(windows))]
     assert!(names.contains(&"bash"));
+}
+
+#[test]
+fn collab_prompt_guides_ask_user_question_usage_and_boundaries() {
+    let (paths, workspace) = temp_workspace("ask-user-prompt");
+    let prompt = assemble_system_prompt_with(&paths, &workspace, "m", &PromptOptions::default());
+    assert!(prompt.contains("AskUserQuestion"));
+    assert!(prompt.contains("discrete options"));
+    assert!(prompt.contains("blocked or stuck"));
+    assert!(prompt.contains("Do NOT use it for small decisions"));
+    assert!(!prompt.contains("{{"));
+    assert!(!active_tool_names_for(crate::WorkMode::Ptc)
+        .contains(&crate::ask_user::ASK_USER_QUESTION_TOOL));
+    let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
 
 #[test]

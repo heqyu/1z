@@ -18,6 +18,10 @@ pub use client::{
     connect_or_spawn, ping_endpoint, restart_daemon, stop_daemon, DaemonClient, PushEvent,
     Subscription,
 };
+pub use crate::ask_user::{
+    PendingQuestionRequest, QuestionAnswer, QuestionOption, QuestionOutcome, QuestionResolution,
+    UserQuestion, ASK_USER_QUESTION_TOOL,
+};
 pub use protocol::{
     ClientMessage, DaemonFile, DaemonSnapshot, Endpoint, ForkKind, Request, Response, RunSnapshot,
     ServerMessage, ToolSnapshot, ToolStatusWire, UiEventWire, WireAgentEvent, PROTOCOL_VERSION,
@@ -731,6 +735,273 @@ mod tests {
             .load("s-daemon-switch")
             .expect("persisted session");
         assert_eq!(stored.mode, WorkMode::Blank);
+        drop(client);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ask_user_question_waits_for_client_answer_and_reconnect_snapshot() {
+        use crate::ask_user::{QuestionAnswer, QuestionResolution};
+        use rpi_ai::providers::faux::{faux_assistant_message, FauxStep};
+        use rpi_ai::types::{Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType};
+
+        let root = std::env::temp_dir().join(format!(
+            "1z-daemon-ask-user-{}-{}",
+            std::process::id(),
+            crate::util::new_id("t")
+        ));
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let paths = AppPaths::at(root.join("home"));
+
+        let mut call_msg = AssistantMessage::empty(Api::OpenaiCompletions, "faux", "faux-model", 1);
+        call_msg.stop_reason = StopReason::ToolUse;
+        call_msg.content = vec![Content::ToolCall(ToolCall {
+            kind: ToolCallType,
+            id: "ask-1".into(),
+            name: crate::ask_user::ASK_USER_QUESTION_TOOL.into(),
+            arguments: serde_json::json!({
+                "questions": [{
+                    "question": "选择持久化方案？",
+                    "header": "存储",
+                    "multiSelect": false,
+                    "options": [
+                        { "label": "SQLite", "description": "本地嵌入式" },
+                        { "label": "文件", "description": "纯文本" }
+                    ]
+                }]
+            }),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        })];
+        let script = FauxScript::new();
+        script.set_responses(vec![
+            FauxStep::Message(call_msg),
+            FauxStep::Message(faux_assistant_message("按 SQLite 继续。", StopReason::Stop)),
+        ]);
+        let provider = FauxProvider::new(script);
+        let binding = RunBinding {
+            model: provider.default_model().clone(),
+            provider,
+            thinking_level: ThinkingLevel::Off,
+        };
+        let resolver: Resolver = Arc::new(move |_config: &AppConfig| Ok(binding.clone()));
+        let (endpoint, guard) = spawn_with_resolver(paths.clone(), resolver).unwrap();
+        let client = DaemonClient::connect(endpoint.clone()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _sub = client.subscribe(move |event| {
+            let _ = tx.send(event);
+        });
+
+        let session_id = "s-daemon-ask-user";
+        client
+            .start_run(
+                session_id,
+                &workspace,
+                "ask me".into(),
+                Vec::new(),
+                Default::default(),
+                Vec::new(),
+            )
+            .unwrap();
+
+        let mut question_id = None;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while question_id.is_none() && Instant::now() < deadline {
+            if let Ok(PushEvent::Event(UiEventWire::QuestionRequested {
+                session_id: sid,
+                request,
+            })) = rx.recv_timeout(Duration::from_millis(200))
+            {
+                assert_eq!(sid, session_id);
+                question_id = Some(request.question_id);
+            }
+        }
+        let question_id = question_id.expect("question event received");
+
+        // A second client connecting mid-question sees the pending question in its snapshot.
+        let client2 = DaemonClient::connect(endpoint).unwrap();
+        let (tx2, rx2) = mpsc::channel();
+        let _sub2 = client2.subscribe(move |event| {
+            let _ = tx2.send(event);
+        });
+        let mut snapshot_has_question = false;
+        if let Ok(PushEvent::Snapshot(snap)) = rx2.recv_timeout(Duration::from_secs(3)) {
+            snapshot_has_question = snap
+                .runs
+                .iter()
+                .find(|r| r.session_id == session_id)
+                .and_then(|r| r.pending_question.as_ref())
+                .is_some_and(|q| q.question_id == question_id);
+        }
+        assert!(snapshot_has_question, "reconnect snapshot carries pending question");
+
+        client2
+            .answer_question(
+                session_id,
+                &question_id,
+                vec![QuestionAnswer {
+                    selected: vec!["SQLite".into()],
+                    custom: Some("用 WAL 模式".into()),
+                }],
+            )
+            .unwrap();
+
+        let mut saw_resolved = false;
+        let mut tool_text = String::new();
+        let mut saw_wait_metric = false;
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(PushEvent::Event(UiEventWire::QuestionResolved {
+                    session_id: sid,
+                    resolution,
+                    ..
+                })) if sid == session_id => {
+                    assert_eq!(resolution, QuestionResolution::Answered);
+                    saw_resolved = true;
+                }
+                Ok(PushEvent::Event(UiEventWire::TraceUpdated {
+                    session_id: sid,
+                    trace,
+                    ..
+                })) if sid == session_id => {
+                    if trace.wait_user_ms > 0 {
+                        saw_wait_metric = true;
+                    }
+                }
+                Ok(PushEvent::Event(UiEventWire::RunFinished {
+                    session_id: sid,
+                    messages,
+                    error: None,
+                    ..
+                })) if sid == session_id => {
+                    tool_text = messages
+                        .iter()
+                        .filter_map(|m| match m {
+                            AgentMessage::ToolResult(tool) => Some(
+                                tool.content
+                                    .iter()
+                                    .filter_map(|b| match b {
+                                        crate::types::Content::Text(t) => Some(t.text.as_str()),
+                                        _ => None,
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                            ),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_resolved, "resolution event broadcast");
+        assert!(saw_wait_metric, "wait_user_ms recorded");
+        assert!(tool_text.contains("SQLite"), "tool result fed to model: {tool_text}");
+        assert!(tool_text.contains("用 WAL 模式"));
+
+        drop(client2);
+        drop(client);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ask_user_question_abort_cancels_waiter_without_hanging() {
+        use rpi_ai::providers::faux::FauxStep;
+        use rpi_ai::types::{Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType};
+
+        let root = std::env::temp_dir().join(format!(
+            "1z-daemon-ask-abort-{}-{}",
+            std::process::id(),
+            crate::util::new_id("t")
+        ));
+        let workspace = root.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let paths = AppPaths::at(root.join("home"));
+
+        let mut call_msg = AssistantMessage::empty(Api::OpenaiCompletions, "faux", "faux-model", 1);
+        call_msg.stop_reason = StopReason::ToolUse;
+        call_msg.content = vec![Content::ToolCall(ToolCall {
+            kind: ToolCallType,
+            id: "ask-abort".into(),
+            name: crate::ask_user::ASK_USER_QUESTION_TOOL.into(),
+            arguments: serde_json::json!({
+                "questions": [{
+                    "question": "要继续吗？",
+                    "header": "确认",
+                    "options": [
+                        { "label": "继续", "description": "继续" },
+                        { "label": "停止", "description": "停止" }
+                    ]
+                }]
+            }),
+            thought_signature: None,
+            namespace: None,
+            recorded: None,
+        })];
+        let script = FauxScript::new();
+        script.set_responses(vec![FauxStep::Message(call_msg)]);
+        let provider = FauxProvider::new(script);
+        let binding = RunBinding {
+            model: provider.default_model().clone(),
+            provider,
+            thinking_level: ThinkingLevel::Off,
+        };
+        let resolver: Resolver = Arc::new(move |_config: &AppConfig| Ok(binding.clone()));
+        let (endpoint, guard) = spawn_with_resolver(paths.clone(), resolver).unwrap();
+        let client = DaemonClient::connect(endpoint).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _sub = client.subscribe(move |event| {
+            let _ = tx.send(event);
+        });
+
+        let session_id = "s-daemon-ask-abort";
+        client
+            .start_run(
+                session_id,
+                &workspace,
+                "ask then stop".into(),
+                Vec::new(),
+                Default::default(),
+                Vec::new(),
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut asked = false;
+        while Instant::now() < deadline && !asked {
+            if let Ok(PushEvent::Event(UiEventWire::QuestionRequested {
+                session_id: sid, ..
+            })) = rx.recv_timeout(Duration::from_millis(200))
+            {
+                if sid == session_id {
+                    asked = true;
+                }
+            }
+        }
+        assert!(asked, "question requested before abort");
+        client.abort(session_id).unwrap();
+
+        let mut finished_aborted = false;
+        while Instant::now() < deadline {
+            if let Ok(PushEvent::Event(UiEventWire::RunFinished {
+                session_id: sid,
+                aborted,
+                ..
+            })) = rx.recv_timeout(Duration::from_millis(200))
+            {
+                if sid == session_id {
+                    finished_aborted = aborted;
+                    break;
+                }
+            }
+        }
+        assert!(finished_aborted, "abort finishes the run promptly");
+
         drop(client);
         drop(guard);
         let _ = std::fs::remove_dir_all(root);
