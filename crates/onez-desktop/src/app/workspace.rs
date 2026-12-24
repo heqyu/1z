@@ -421,7 +421,7 @@ impl OnezApp {
                 .iter()
                 .any(|ws| ws.eq_ignore_ascii_case(&text));
             if !existed {
-                self.config.workspaces.push(text);
+                self.config.register_workspace(&path);
                 self.save_config();
                 self.refresh_summaries();
                 self.pending_toast = Some(format!(

@@ -3,7 +3,8 @@
 use crate::app::{git_branch, OnezApp, Page};
 use crate::theme;
 use crate::widgets;
-use cpui::{Align, IconName, LineCap, Path, Response, Side, Sizing, StrokeStyle, Style, Ui};
+use crate::workspace_badge;
+use cpui::{Align, IconName, IconSource, LineCap, Path, Response, Side, Sizing, StrokeStyle, Style, Ui};
 use onez_core::config::{thinking_level_label, thinking_level_short_label};
 use onez_core::session::user_message_text;
 use onez_core::skills::display_user_text;
@@ -77,17 +78,19 @@ impl OnezApp {
             .pt(8)
             .children(|ui| {
                 let ws_name = self.workspace_name();
+                let ws_color = self.config.workspace_color(&self.workspace.to_string_lossy());
+                let ws_badge = workspace_badge::bitmap(ui, ws_color, &ws_name);
                 if self.workspace_locked() {
-                    ui.button(ws_name)
-                        .icon(IconName::Folder)
+                    ui.button(ws_name.clone())
+                        .icon(IconSource::Bitmap(ws_badge))
                         .ghost()
                         .small()
                         .tooltip("对话已开始，工作区已锁定；请新建任务后再切换")
                         .disabled(true);
                 } else {
                     let trigger = ui
-                        .button(ws_name)
-                        .icon(IconName::Folder)
+                        .button(ws_name.clone())
+                        .icon(IconSource::Bitmap(ws_badge))
                         .icon_end(IconName::ChevronDown)
                         .ghost()
                         .small()
@@ -105,9 +108,11 @@ impl OnezApp {
                                 .map(|n| n.to_string_lossy().to_string())
                                 .unwrap_or_else(|| ws.clone());
                             let current = ws.to_lowercase() == current_key;
+                            let color = self.config.workspace_color(ws);
+                            let badge = workspace_badge::bitmap(ui, color, &name);
                             if ui
-                                .menu_item(name)
-                                .icon(IconName::Folder)
+                                .menu_item(&name)
+                                .icon(IconSource::Bitmap(badge))
                                 .description(ws)
                                 .checked(current)
                                 .clicked()

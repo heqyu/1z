@@ -55,6 +55,11 @@ pub struct AppConfig {
     pub models: ModelsConfig,
     pub credentials: AuthStore,
     pub workspaces: Vec<String>,
+    /// Badge color index (`0..BADGE_COLORS`) per workspace, keyed by the lowercased path. The
+    /// first [`workspace_badge::BADGE_COLORS`] configured workspaces get distinct colors so
+    /// same-letter projects stay visually distinguishable.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_colors: BTreeMap<String, u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_workspace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,6 +168,7 @@ impl Default for AppConfig {
             models: ModelsConfig::default(),
             credentials: AuthStore::default(),
             workspaces: Vec::new(),
+            workspace_colors: BTreeMap::new(),
             last_workspace: None,
             last_session: None,
             sidebar_width: None,
@@ -351,6 +357,74 @@ impl AppConfig {
         // Drop empty workspace entries and duplicates while keeping order.
         let mut seen = std::collections::HashSet::new();
         self.workspaces.retain(|ws| !ws.trim().is_empty() && seen.insert(ws.to_lowercase()));
+        self.assign_workspace_colors();
+    }
+
+    /// Registers `path` without changing the last workspace. Returns whether it was new.
+    pub fn register_workspace(&mut self, path: &Path) -> bool {
+        let text = path.to_string_lossy().to_string();
+        let added = !self
+            .workspaces
+            .iter()
+            .any(|ws| ws.eq_ignore_ascii_case(&text));
+        if added {
+            self.workspaces.push(text);
+            self.assign_workspace_colors();
+        }
+        added
+    }
+
+    /// Badge color index for the workspace `path`, falling back to the folder-name hash when it
+    /// is not configured or has no valid persisted color.
+    pub fn workspace_color(&self, path: &str) -> usize {
+        self.workspace_colors
+            .get(&path.to_lowercase())
+            .map(|&color| usize::from(color))
+            .filter(|&color| color < crate::workspace_badge::BADGE_COLORS)
+            .unwrap_or_else(|| crate::workspace_badge::preferred_color(Path::new(path)))
+    }
+
+    /// Keeps persisted colors that are still valid and unique for the first
+    /// [`workspace_badge::BADGE_COLORS`] workspaces, assigns free colors to new entries starting
+    /// from each folder's name hash, and prunes colors of removed workspaces.
+    fn assign_workspace_colors(&mut self) {
+        use crate::workspace_badge::BADGE_COLORS;
+        let keys: Vec<String> = self.workspaces.iter().map(|ws| ws.to_lowercase()).collect();
+        let mut taken = [false; BADGE_COLORS];
+        let mut colors: Vec<Option<usize>> = Vec::with_capacity(keys.len());
+        for key in &keys {
+            let color = self
+                .workspace_colors
+                .get(key)
+                .map(|&color| usize::from(color))
+                .filter(|&color| color < BADGE_COLORS)
+                .filter(|&color| !taken[color]);
+            if let Some(color) = color {
+                taken[color] = true;
+            }
+            colors.push(color);
+        }
+        for (index, color) in colors.iter_mut().enumerate() {
+            if color.is_some() || index >= BADGE_COLORS {
+                continue;
+            }
+            let start = crate::workspace_badge::preferred_color(Path::new(&self.workspaces[index]));
+            let free = (0..BADGE_COLORS)
+                .map(|offset| (start + offset) % BADGE_COLORS)
+                .find(|&candidate| !taken[candidate])
+                .unwrap_or(start);
+            taken[free] = true;
+            *color = Some(free);
+        }
+        // Workspaces past the palette size are not assigned; unknown or out-of-range indices
+        // fall back to the folder-name hash in `workspace_color`.
+        let mut next = BTreeMap::new();
+        for (key, color) in keys.into_iter().zip(colors) {
+            if let Some(color) = color {
+                next.insert(key, color as u8);
+            }
+        }
+        self.workspace_colors = next;
     }
 
     pub fn save(&self, paths: &AppPaths) -> std::io::Result<()> {
@@ -374,14 +448,7 @@ impl AppConfig {
 
     /// Registers a workspace folder (existing entries are kept).
     pub fn add_workspace(&mut self, path: &Path) {
-        let text = path.to_string_lossy().to_string();
-        if !self
-            .workspaces
-            .iter()
-            .any(|ws| ws.eq_ignore_ascii_case(&text))
-        {
-            self.workspaces.push(text);
-        }
+        self.register_workspace(path);
         self.last_workspace = Some(path.to_string_lossy().to_string());
     }
 
@@ -390,6 +457,7 @@ impl AppConfig {
         if self.last_workspace.as_deref() == Some(path) {
             self.last_workspace = self.workspaces.last().cloned();
         }
+        self.assign_workspace_colors();
     }
 
     /// Remembers a recently invoked `/skill` name (most recent first, capped at 5).
@@ -1313,6 +1381,46 @@ mod tests {
         stale.save(&paths).unwrap();
         let loaded = AppConfig::load_or_default(&paths);
         assert_eq!(loaded.presets, config.presets);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_colors_are_distinct_and_stable() {
+        let mut config = AppConfig::default();
+        // Same-named folders would hash to the same preferred color; persisted assignment must
+        // keep the configured workspaces visually distinct.
+        let a = std::path::PathBuf::from(r"C:\work\Lua");
+        let b = std::path::PathBuf::from(r"D:\games\Lua");
+        let c = std::path::PathBuf::from(r"E:\notes");
+        for path in [&a, &b, &c] {
+            config.add_workspace(path);
+        }
+        let colors: Vec<usize> = config
+            .workspaces
+            .iter()
+            .map(|ws| config.workspace_color(ws))
+            .collect();
+        assert_eq!(colors[0], crate::workspace_badge::preferred_color(&a));
+        assert_ne!(colors[0], colors[1]);
+        assert_ne!(colors[0], colors[2]);
+        assert_ne!(colors[1], colors[2]);
+
+        // Persisting and reloading keeps the assigned colors.
+        let (paths, dir) = temp_paths("workspace-colors");
+        config.save(&paths).unwrap();
+        let loaded = AppConfig::load_or_default(&paths);
+        for (ws, color) in config.workspaces.iter().zip(&colors) {
+            assert_eq!(loaded.workspace_color(ws), *color);
+        }
+
+        // Removing a workspace prunes its color; unknown paths fall back to the name hash.
+        let removed = config.workspaces[1].clone();
+        config.remove_workspace(&removed);
+        assert!(!config.workspace_colors.contains_key(&removed.to_lowercase()));
+        assert_eq!(
+            config.workspace_color(r"Z:\unconfigured\notes"),
+            crate::workspace_badge::preferred_color(std::path::Path::new("notes"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

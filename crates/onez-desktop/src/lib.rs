@@ -10,3 +10,4 @@ pub mod sidebar;
 pub mod theme;
 pub mod views;
 pub mod widgets;
+pub mod workspace_badge;

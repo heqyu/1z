@@ -11,6 +11,7 @@ use onez_core::util;
 use crate::app::{Page, ResolvedPreset, OnezApp, SessionStatus, SidebarMode};
 use crate::theme;
 use crate::widgets;
+use crate::workspace_badge;
 
 /// What a session row's context menu chose; applied after the list pass so editing state is not
 /// mutated while the rows are being drawn.
@@ -89,6 +90,8 @@ struct SidebarHeader {
     title: String,
     count: usize,
     target: SidebarHeaderTarget,
+    /// Badge folder name and color index when this header is a workspace group.
+    workspace_badge: Option<(String, usize)>,
     is_current: bool,
     expanded: bool,
 }
@@ -453,6 +456,7 @@ impl OnezApp {
                 title: bucket.to_string(),
                 count: items.len(),
                 target: SidebarHeaderTarget::TimeBucket(bucket.to_string()),
+                workspace_badge: None,
                 is_current: false,
                 expanded: !self.collapsed_time_buckets.contains(bucket),
             });
@@ -537,6 +541,7 @@ impl OnezApp {
                 .map(|name| name.to_string_lossy().to_string())
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| summary.workspace.clone());
+            let workspace_color = self.config.workspace_color(&summary.workspace);
             let tag_dots: Vec<cpui::Color> = summary
                 .tags
                 .iter()
@@ -555,10 +560,8 @@ impl OnezApp {
                         session_status_or_time(ui, status, summary.updated_at);
                     });
                     ui.row().w_fill().items_center().gap(4).children(|ui| {
-                        ui.icon(IconName::Folder)
-                            .size(11)
-                            .text_color(t.muted_foreground);
-                        ui.text(workspace_name)
+                        workspace_badge::badge(ui, &workspace_name, workspace_color, 14.0);
+                        ui.text(&workspace_name)
                             .text_size(10.5)
                             .muted()
                             .truncate();
@@ -592,6 +595,7 @@ impl OnezApp {
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| ws.to_string());
         let expanded = self.expanded_ws.contains(ws);
+        let badge_color = self.config.workspace_color(ws);
         let is_current = self
             .workspace
             .to_string_lossy()
@@ -615,13 +619,7 @@ impl OnezApp {
             )
             .hover(|s| s.bg(t.muted))
             .children_with_response(|ui| {
-                ui.icon(if expanded {
-                    IconName::FolderOpen
-                } else {
-                    IconName::Folder
-                })
-                .size(15)
-                .text_color(if is_current { t.accent } else { t.muted_foreground });
+                workspace_badge::badge(ui, &name, badge_color, 18.0);
                 ui.text(&name).text_size(13.0).font_medium().truncate();
                 if is_current {
                     ui.container(
@@ -648,6 +646,7 @@ impl OnezApp {
         if header.hovered() {
             ui.set_cursor(CursorIcon::Pointer);
         }
+        ui.tooltip(&header, ws);
         if header.clicked() {
             if expanded {
                 self.expanded_ws.remove(ws);
@@ -703,9 +702,10 @@ impl OnezApp {
         }
         let sticky = SidebarHeader {
             rect: header.rect(),
-            title: name,
+            title: name.clone(),
             count,
             target: SidebarHeaderTarget::Workspace(ws.to_string()),
+            workspace_badge: Some((name, badge_color)),
             is_current,
             expanded: self.expanded_ws.contains(ws),
         };
@@ -887,17 +887,9 @@ fn sticky_header_overlay(
                 .children_with_response(|ui| {
                     match &active.target {
                         SidebarHeaderTarget::Workspace(_) => {
-                            ui.icon(if active.expanded {
-                                IconName::FolderOpen
-                            } else {
-                                IconName::Folder
-                            })
-                            .size(15)
-                            .text_color(if active.is_current {
-                                t.accent
-                            } else {
-                                t.muted_foreground
-                            });
+                            if let Some((name, color)) = &active.workspace_badge {
+                                workspace_badge::badge(ui, name, *color, 18.0);
+                            }
                         }
                         SidebarHeaderTarget::TimeBucket(_) => {
                             ui.icon(IconName::Clock)
@@ -935,6 +927,9 @@ fn sticky_header_overlay(
                 });
             if resp.hovered() {
                 ui.set_cursor(CursorIcon::Pointer);
+            }
+            if let SidebarHeaderTarget::Workspace(ws) = &active.target {
+                ui.tooltip(&resp, ws);
             }
             if resp.clicked() {
                 clicked = Some(active.target.clone());
