@@ -69,6 +69,8 @@ pub struct MemoryFile {
     /// Frontmatter `type` such as `feedback`, `project`, `reference`, `user`.
     pub kind: Option<String>,
     pub path: PathBuf,
+    /// Topic body without frontmatter; cached so the UI never re-reads the file per frame.
+    pub body: String,
 }
 
 /// Loaded memory for both levels.
@@ -218,6 +220,18 @@ fn strip_wrapping(value: &str) -> &str {
     } else {
         value
     }
+}
+
+/// Returns the body of a memory topic file without its leading frontmatter block.
+pub fn topic_body(content: &str) -> String {
+    let text = normalize_newlines(content);
+    let trimmed = text.trim_start();
+    if let Some(rest) = trimmed.strip_prefix("---") {
+        if let Some(end) = rest.find("\n---") {
+            return rest[end + 4..].trim().to_string();
+        }
+    }
+    trimmed.trim().to_string()
 }
 
 /// Parses leading `---` frontmatter plus the first non-empty body line.
@@ -428,6 +442,7 @@ pub fn list_memory_files(memory_dir: &Path) -> Result<Vec<MemoryFile>, String> {
             description,
             kind: parsed.kind,
             path,
+            body: topic_body(&content),
         });
     }
     files.sort_by(|a, b| {
