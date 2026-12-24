@@ -123,7 +123,10 @@ fn setup(tag: &str) -> (PathBuf, AppPaths, PathBuf) {
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
             UserContent::Blocks(vec![
-                Content::text("What does this project do?"),
+                Content::text(onez_core::prompt::wrap_user_query(
+                    "What does this project do?",
+                    false,
+                )),
                 Content::Image(attachment),
             ]),
             1,
@@ -131,7 +134,7 @@ fn setup(tag: &str) -> (PathBuf, AppPaths, PathBuf) {
         AgentMessage::Assistant(Box::new(assistant)),
         AgentMessage::ToolResult(Box::new(result)),
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("Now summarize it.".into()),
+            UserContent::Text(onez_core::prompt::wrap_user_query("Now summarize it.", false)),
             4,
         )),
         onez_core::compact::compaction_summary_message(

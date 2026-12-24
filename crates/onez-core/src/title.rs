@@ -264,7 +264,10 @@ mod tests {
         let mut session = crate::Session::new(std::path::Path::new("/ws"));
         session.messages = vec![rpi_agent::message::AgentMessage::User(
             rpi_ai::types::UserMessage::new(
-                rpi_ai::types::UserContent::Text("login is broken".into()),
+                rpi_ai::types::UserContent::Text(crate::prompt::wrap_user_query(
+                    "login is broken",
+                    false,
+                )),
                 1,
             ),
         )];

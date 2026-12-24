@@ -711,7 +711,7 @@ mod tests {
         let mut session = Session::new(&workspace);
         session.mode = WorkMode::Ptc;
         session.messages = vec![AgentMessage::User(UserMessage::new(
-            UserContent::Text("整理文件".into()),
+            UserContent::Text(onez_core::prompt::wrap_user_query("整理文件", false)),
             1,
         ))];
         let checkpoint = onez_core::checkpoint::create(&paths, &workspace, &session.id).unwrap();

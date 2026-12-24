@@ -27,7 +27,7 @@ fn temp_root(tag: &str) -> PathBuf {
 
 fn user(text: &str) -> AgentMessage {
     AgentMessage::User(UserMessage::new(
-        UserContent::Text(text.to_string()),
+        UserContent::Text(onez_core::prompt::wrap_user_query(text, false)),
         1,
     ))
 }

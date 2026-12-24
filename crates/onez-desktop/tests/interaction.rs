@@ -26,6 +26,11 @@ use onez_desktop::app::{
     SidebarMode, ToolStatus, ToolUi,
 };
 
+/// Wraps test prompt text as the stored user message body (every user turn is tagged).
+fn user_content(text: &str) -> UserContent {
+    UserContent::Text(onez_core::prompt::wrap_user_query(text, false))
+}
+
 fn temp_root(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "onez-desktop-ui-{tag}-{}",
@@ -84,12 +89,12 @@ fn setup(tag: &str, with_session: bool) -> (PathBuf, AppPaths) {
         second.stop_reason = StopReason::Stop;
         session.messages = vec![
             AgentMessage::User(UserMessage::new(
-                UserContent::Text("first question".into()),
+                user_content("first question"),
                 1,
             )),
             AgentMessage::Assistant(Box::new(assistant)),
             AgentMessage::User(UserMessage::new(
-                UserContent::Text("second question".into()),
+                user_content("second question"),
                 3,
             )),
             AgentMessage::Assistant(Box::new(second)),
@@ -172,7 +177,7 @@ fn turn_started_prompt_is_not_duplicated_by_agent_echo() {
             event: AgentEvent::MessageEnd {
                 message_id: None,
                 message: AgentMessage::User(UserMessage::new(
-                    UserContent::Text("分析这个工程".into()),
+                    user_content("分析这个工程"),
                     1,
                 )),
             },
@@ -1569,7 +1574,7 @@ fn expanded_process_keeps_thinking_and_tools_folded_until_clicked() {
     last.content = vec![Content::text("FINAL ANSWER 启动应用")];
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("怎么启动这个项目？".into()),
+            user_content("怎么启动这个项目？"),
             500,
         )),
         AgentMessage::Assistant(Box::new(first)),
@@ -1667,12 +1672,12 @@ fn transcript_pins_the_scrolled_past_process_header() {
     second.content = vec![Content::text("SECOND TURN ANSWER")];
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("first question".into()),
+            user_content("first question"),
             1_000,
         )),
         AgentMessage::Assistant(Box::new(first)),
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("second question".into()),
+            user_content("second question"),
             12_000,
         )),
         AgentMessage::Assistant(Box::new(second)),
@@ -1853,7 +1858,7 @@ fn expanded_process_marks_parallel_tool_batches() {
     last.stop_reason = StopReason::Stop;
     last.content = vec![Content::text("DONE")];
     session.messages = vec![
-        AgentMessage::User(UserMessage::new(UserContent::Text("读一下".into()), 500)),
+        AgentMessage::User(UserMessage::new(user_content("读一下"), 500)),
         AgentMessage::Assistant(Box::new(first)),
         AgentMessage::ToolResult(Box::new(result("call_a", 2_000))),
         AgentMessage::ToolResult(Box::new(result("call_b", 3_000))),
@@ -1895,7 +1900,7 @@ fn collapsed_running_turn_shows_current_activity_line() {
     })];
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("看看这个项目".into()),
+            user_content("看看这个项目"),
             500,
         )),
         AgentMessage::Assistant(Box::new(first)),
@@ -2078,7 +2083,7 @@ fn thinking_menu_follows_model_config_and_context_meter_tracks_usage() {
     answer.usage.total_tokens = 262_144;
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("measure me".into()),
+            user_content("measure me"),
             1_000,
         )),
         AgentMessage::Assistant(Box::new(answer)),
@@ -2214,17 +2219,17 @@ fn switching_to_a_smaller_context_triggers_auto_compaction_and_notifies() {
     answer.usage.total_tokens = 290_000;
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("older topic".into()),
+            user_content("older topic"),
             100,
         )),
         early_answer.clone(),
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("prior question".into()),
+            user_content("prior question"),
             500,
         )),
         early_answer,
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("big context".into()),
+            user_content("big context"),
             1_000,
         )),
         AgentMessage::Assistant(Box::new(answer)),
@@ -2330,7 +2335,7 @@ fn context_control_adjusts_per_model_budget_and_clamps_to_model_window() {
     answer.usage.total_tokens = 262_144;
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("measure me".into()),
+            user_content("measure me"),
             1_000,
         )),
         AgentMessage::Assistant(Box::new(answer)),
@@ -2500,7 +2505,7 @@ fn inspector_changes_show_line_summary_and_open_diff() {
     last.content = vec![Content::text("done")];
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("change some files".into()),
+            user_content("change some files"),
             500,
         )),
         AgentMessage::Assistant(Box::new(first)),
@@ -2881,7 +2886,7 @@ fn inspector_changes_fit_at_minimum_width() {
     };
     result.is_error = false;
     session.messages = vec![
-        AgentMessage::User(UserMessage::new(UserContent::Text("edit".into()), 500)),
+        AgentMessage::User(UserMessage::new(user_content("edit"), 500)),
         AgentMessage::Assistant(Box::new(assistant)),
         AgentMessage::ToolResult(Box::new(result)),
     ];
@@ -2978,7 +2983,7 @@ fn inspector_follows_window_shrink_with_long_conversation_content() {
         // A long unbreakable token makes the conversation content want a large minimum width;
         // it must be clipped in its pane instead of pushing the inspector off the window.
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("X".repeat(1200)),
+            user_content(&"X".repeat(1200)),
             500,
         )),
         AgentMessage::Assistant(Box::new(assistant)),
@@ -3086,13 +3091,13 @@ fn inspector_changes_separate_turns_and_overall() {
     };
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("first request".into()),
+            user_content("first request"),
             500,
         )),
         AgentMessage::Assistant(Box::new(turn1)),
         AgentMessage::ToolResult(Box::new(result("call_t1", "write", "ok", 2_000))),
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("second request".into()),
+            user_content("second request"),
             2_500,
         )),
         AgentMessage::Assistant(Box::new(turn2)),
@@ -3261,7 +3266,7 @@ fn changes_list_scrolls_under_fixed_preview_with_sticky_turns() {
     for (turn_index, prompt) in [(1, "first turn"), (2, "second turn")] {
         timestamp += 100;
         messages.push(AgentMessage::User(UserMessage::new(
-            UserContent::Text(prompt.into()),
+            user_content(&prompt),
             timestamp,
         )));
         let mut assistant =
@@ -3408,11 +3413,11 @@ fn trace_tab_orders_newest_first_and_opens_only_latest_turn() {
         AgentMessage::Assistant(Box::new(assistant))
     };
     session.messages = vec![
-        AgentMessage::User(UserMessage::new(UserContent::Text("older turn".into()), 500)),
+        AgentMessage::User(UserMessage::new(user_content("older turn"), 500)),
         call("call-old", "README.md", 700),
         result("call-old", 800),
         reply("old done", 900),
-        AgentMessage::User(UserMessage::new(UserContent::Text("newest turn".into()), 1_500)),
+        AgentMessage::User(UserMessage::new(user_content("newest turn"), 1_500)),
         call("call-new", "Cargo.toml", 1_700),
         result("call-new", 1_800),
         reply("new done", 1_900),
@@ -3499,10 +3504,10 @@ fn changes_rollback_only_applies_to_the_latest_turn() {
         timestamp: 2_000,
     };
     session.messages = vec![
-        AgentMessage::User(UserMessage::new(UserContent::Text("edit a".into()), 500)),
+        AgentMessage::User(UserMessage::new(user_content("edit a"), 500)),
         AgentMessage::Assistant(Box::new(turn("call_a", "src/a.rs", "a old", "a new"))),
         AgentMessage::ToolResult(Box::new(result("call_a"))),
-        AgentMessage::User(UserMessage::new(UserContent::Text("edit b".into()), 1_500)),
+        AgentMessage::User(UserMessage::new(user_content("edit b"), 1_500)),
         AgentMessage::Assistant(Box::new(turn("call_b", "src/b.rs", "b old", "b new"))),
         AgentMessage::ToolResult(Box::new(result("call_b"))),
     ];
@@ -3685,7 +3690,7 @@ fn trace_tab_summarizes_recorded_metrics() {
     final_reply.content = vec![Content::text("final answer")];
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("trace question".into()),
+            user_content("trace question"),
             created,
         )),
         AgentMessage::Assistant(Box::new(assistant)),
@@ -3855,7 +3860,7 @@ fn changes_tab_hides_tool_process_artifacts_and_can_reveal_them() {
     last.content = vec![Content::text("done")];
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("fix the bug".into()),
+            user_content("fix the bug"),
             500,
         )),
         AgentMessage::Assistant(Box::new(assistant)),
@@ -3938,7 +3943,7 @@ fn interrupted_session_is_repaired_and_shows_a_notice() {
         }),
     ];
     session.messages = vec![
-        AgentMessage::User(UserMessage::new(UserContent::Text("do work".into()), 1)),
+        AgentMessage::User(UserMessage::new(user_content("do work"), 1)),
         AgentMessage::Assistant(Box::new(assistant)),
     ];
     store.save(&mut session).unwrap();
@@ -4177,7 +4182,7 @@ fn history_popover_lists_filters_and_scrolls_to_old_prompts() {
         ))];
         answer.usage.total_tokens = 1_000;
         session.messages.push(AgentMessage::User(UserMessage::new(
-            UserContent::Text(format!("question {i} marker")),
+            user_content(&format!("question {i} marker")),
             1_000 + i * 10,
         )));
         session.messages.push(AgentMessage::Assistant(Box::new(answer)));
@@ -5083,7 +5088,7 @@ fn changes_inline_preview_accepts_and_rolls_back_files() {
         timestamp: 2_000,
     };
     session.messages = vec![
-        AgentMessage::User(UserMessage::new(UserContent::Text("edit it".into()), 500)),
+        AgentMessage::User(UserMessage::new(user_content("edit it"), 500)),
         AgentMessage::Assistant(Box::new(assistant)),
         AgentMessage::ToolResult(Box::new(result)),
     ];
@@ -5395,10 +5400,7 @@ fn inspector_resize_reflows_chat_without_overlap() {
     )];
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text(
-                "请帮我分析一下这个项目的模块结构以及依赖关系，看看有没有可以优化的地方，并给出详细的建议和修改方案"
-                    .into(),
-            ),
+            user_content("请帮我分析一下这个项目的模块结构以及依赖关系，看看有没有可以优化的地方，并给出详细的建议和修改方案"),
             1,
         )),
         AgentMessage::Assistant(Box::new(assistant)),
@@ -5545,7 +5547,7 @@ fn diff_window_persists_across_session_switches() {
     done.content = vec![Content::text("updated alpha.rs")];
     session_a.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("edit alpha".into()),
+            user_content("edit alpha"),
             1_000,
         )),
         AgentMessage::Assistant(Box::new(assistant)),
@@ -5565,7 +5567,7 @@ fn diff_window_persists_across_session_switches() {
     let mut session_b = Session::new(&workspace_b);
     session_b.title = "Session B".into();
     session_b.messages = vec![AgentMessage::User(UserMessage::new(
-        UserContent::Text("hello b".into()),
+        user_content("hello b"),
         3_000,
     ))];
     store.save(&mut session_b).unwrap();
@@ -5841,7 +5843,7 @@ fn overview_merges_usage_stats_and_shows_live_output_rate() {
     use onez_core::session::SessionTrace;
     use onez_core::types::{
         Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType, ToolResultMessage,
-        ToolResultRole, UserContent, UserMessage,
+        ToolResultRole, UserMessage,
     };
 
     let (root, paths) = setup("overview-merged-stats", false);
@@ -5903,7 +5905,7 @@ fn overview_merges_usage_stats_and_shows_live_output_rate() {
     final_reply.content = vec![Content::text("done")];
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
-            UserContent::Text("run tools".into()),
+            user_content("run tools"),
             created,
         )),
         AgentMessage::Assistant(Box::new(reply)),
@@ -5996,7 +5998,7 @@ fn workspace_context_menu_and_settings_expose_external_editor() {
 
 #[test]
 fn markdown_table_rows_and_code_blocks_keep_full_vertical_height() {
-    use onez_core::types::{Api, AssistantMessage, Content, StopReason, UserContent, UserMessage};
+    use onez_core::types::{Api, AssistantMessage, Content, StopReason, UserMessage};
 
     let (root, paths) = setup("markdown-table-height", false);
     let workspace = root.join("project");
@@ -6018,7 +6020,7 @@ let beta = 2;\n\
 ```",
     )];
     session.messages = vec![
-        AgentMessage::User(UserMessage::new(UserContent::Text("check table".into()), now - 1000)),
+        AgentMessage::User(UserMessage::new(user_content("check table"), now - 1000)),
         AgentMessage::Assistant(Box::new(reply)),
     ];
     store.save(&mut session).unwrap();
@@ -6265,7 +6267,7 @@ fn clicking_a_markdown_link_opens_the_file_at_the_referenced_line() {
          [range](README.md#L2-L4) and [missing](nope/missing.md).",
     )];
     session.messages.push(AgentMessage::User(UserMessage::new(
-        UserContent::Text("where is the readme".into()),
+        user_content("where is the readme"),
         1,
     )));
     session.messages.push(AgentMessage::Assistant(Box::new(answer)));
@@ -6337,7 +6339,7 @@ fn clicking_a_link_passes_the_line_to_a_winc_style_editor() {
         "See [anchored](README.md#L3), [column](README.md:3:5) and [range](README.md#L2-L4).",
     )];
     session.messages.push(AgentMessage::User(UserMessage::new(
-        UserContent::Text("where is the readme".into()),
+        user_content("where is the readme"),
         1,
     )));
     session.messages.push(AgentMessage::Assistant(Box::new(answer)));

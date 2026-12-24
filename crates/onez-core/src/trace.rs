@@ -551,6 +551,13 @@ mod tests {
         ToolResultRole, Usage, UserContent, UserMessage,
     };
 
+    fn user_message(text: &str, timestamp: i64) -> AgentMessage {
+        AgentMessage::User(UserMessage::new(
+            UserContent::Text(crate::prompt::wrap_user_query(text, false)),
+            timestamp,
+        ))
+    }
+
     fn assistant_at(timestamp: i64, input: i64, output: i64, tool_call: bool) -> AgentMessage {
         let mut message =
             AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", timestamp);
@@ -582,7 +589,7 @@ mod tests {
         session.created_at = 1_000;
         session.updated_at = 6_000;
         session.messages = vec![
-            AgentMessage::User(UserMessage::new(UserContent::Text("q1".into()), 1_000)),
+            user_message("q1", 1_000),
             assistant_at(2_000, 100, 20, true),
             AgentMessage::ToolResult(Box::new(ToolResultMessage {
                 role: ToolResultRole,
@@ -595,7 +602,7 @@ mod tests {
                 is_error: true,
                 timestamp: 3_000,
             })),
-            AgentMessage::User(UserMessage::new(UserContent::Text("q2".into()), 4_000)),
+            user_message("q2", 4_000),
             assistant_at(5_000, 200, 30, false),
         ];
         let summary = summarize_session(&session, None);
@@ -620,7 +627,7 @@ mod tests {
         session.created_at = 1_000;
         session.updated_at = 11_000;
         session.messages = vec![
-            AgentMessage::User(UserMessage::new(UserContent::Text("q".into()), 1_000)),
+            user_message("q", 1_000),
             assistant_at(3_000, 1_000, 500, false),
         ];
         session.trace = SessionTrace {
@@ -651,7 +658,7 @@ mod tests {
         session.updated_at = 4_000;
         session.messages = vec![
             crate::compact::compaction_summary_message("summary", serde_json::json!({}), 2_000),
-            AgentMessage::User(UserMessage::new(UserContent::Text("next".into()), 3_000)),
+            user_message("next", 3_000),
             assistant_at(3_500, 100, 40, false),
         ];
         session.trace = SessionTrace {
@@ -677,7 +684,7 @@ mod tests {
         session.created_at = 1_000;
         session.updated_at = 4_000;
         session.messages = vec![
-            AgentMessage::User(UserMessage::new(UserContent::Text("q".into()), 1_000)),
+            user_message("q", 1_000),
             assistant_at(2_000, 100, 40, true),
             AgentMessage::ToolResult(Box::new(ToolResultMessage {
                 role: ToolResultRole,
@@ -737,7 +744,7 @@ mod tests {
     fn turns_use_recorded_events_and_fall_back_to_message_timestamps() {
         let mut session = Session::new(std::path::Path::new("/ws"));
         session.messages = vec![
-            AgentMessage::User(UserMessage::new(UserContent::Text("first".into()), 1_000)),
+            user_message("first", 1_000),
             assistant_at(2_000, 100, 20, true),
             AgentMessage::ToolResult(Box::new(ToolResultMessage {
                 role: ToolResultRole,
@@ -750,7 +757,7 @@ mod tests {
                 is_error: false,
                 timestamp: 3_000,
             })),
-            AgentMessage::User(UserMessage::new(UserContent::Text("second".into()), 4_000)),
+            user_message("second", 4_000),
             assistant_at(5_000, 200, 30, false),
         ];
         session.trace = SessionTrace {

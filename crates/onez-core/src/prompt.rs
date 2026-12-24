@@ -495,23 +495,28 @@ pub fn user_turn_text(text: &str, steer: bool, checkpoint: &str, goal: &str) -> 
     out
 }
 
-/// Strips [`wrap_user_query`] from a stored user message, tolerating leading checkpoint/goal
-/// paragraphs. Returns the original query text and whether it was a steering message; plain text
-/// passes through unchanged (`None`).
-pub fn unwrap_user_query(text: &str) -> Option<(&str, bool)> {
+/// Strips [`wrap_user_query`] from a stored user message. The text may open with the
+/// checkpoint/goal paragraphs [`user_turn_text`] prepends before the wrapper. A message that is
+/// not wrapped is a bug: there is no unwrapped form.
+pub fn unwrap_user_query(text: &str) -> (&str, bool) {
     let marker = "<user_query kind=\"";
-    let start = text.find(marker)?;
+    let start = text
+        .find(marker)
+        .unwrap_or_else(|| panic!("user message is not wrapped in <user_query>: {text:?}"));
     let rest = &text[start + marker.len()..];
-    let (kind, rest) = rest.split_once("\">")?;
+    let (kind, rest) = rest
+        .split_once("\">\n")
+        .unwrap_or_else(|| panic!("malformed <user_query> opening tag: {text:?}"));
     let steer = match kind {
         "user" => false,
         "steer" => true,
-        _ => return None,
+        other => panic!("unknown <user_query> kind {other:?}"),
     };
-    let rest = rest.strip_prefix('\n')?;
-    let end = rest.rfind("</user_query>")?;
-    let inner = rest[..end].strip_suffix('\n').unwrap_or(&rest[..end]);
-    Some((inner, steer))
+    let inner = rest
+        .rfind("\n</user_query>")
+        .map(|end| &rest[..end])
+        .unwrap_or_else(|| panic!("unterminated <user_query> wrapper: {text:?}"));
+    (inner, steer)
 }
 
 /// Git state of `workspace` at session start: the current branch/head, working-tree summary and
@@ -800,15 +805,11 @@ mod tests {
         assert_eq!(user, "<user_query kind=\"user\">\nplease fix the build\n</user_query>");
         let steer = wrap_user_query("stop and look at main.rs", true);
         assert_eq!(steer, "<user_query kind=\"steer\">\nstop and look at main.rs\n</user_query>");
-        assert_eq!(
-            unwrap_user_query(&user),
-            Some(("please fix the build", false))
-        );
+        assert_eq!(unwrap_user_query(&user), ("please fix the build", false));
         assert_eq!(
             unwrap_user_query(&steer),
-            Some(("stop and look at main.rs", true))
+            ("stop and look at main.rs", true)
         );
-        assert_eq!(unwrap_user_query("plain text"), None);
     }
 
     #[test]
@@ -816,10 +817,7 @@ mod tests {
         let text = user_turn_text("do it", false, "## Checkpoint\nsnap-1", "## Session goal\n<goal>\nship\n</goal>");
         assert!(text.starts_with("## Checkpoint\nsnap-1\n\n## Session goal"));
         assert!(text.ends_with("<user_query kind=\"user\">\ndo it\n</user_query>"));
-        assert_eq!(
-            unwrap_user_query(&text),
-            Some(("do it", false))
-        );
+        assert_eq!(unwrap_user_query(&text), ("do it", false));
         let plain = user_turn_text("do it", true, "", "");
         assert_eq!(plain, "<user_query kind=\"steer\">\ndo it\n</user_query>");
     }

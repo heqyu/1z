@@ -35,7 +35,7 @@ fn setup(tag: &str) -> (PathBuf, AppPaths, PathBuf, String) {
     let mut session = Session::new(&workspace);
     session.title = "Modes".into();
     session.messages = vec![AgentMessage::User(UserMessage::new(
-        UserContent::Text("整理笔记".into()),
+        UserContent::Text(onez_core::prompt::wrap_user_query("整理笔记", false)),
         1,
     ))];
     store.save(&mut session).unwrap();

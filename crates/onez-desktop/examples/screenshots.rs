@@ -43,7 +43,7 @@ fn write_file(path: &Path, content: &str) {
 
 fn user(text: &str, ts: i64) -> AgentMessage {
     AgentMessage::User(UserMessage::new(
-        UserContent::Text(text.to_string()),
+        UserContent::Text(onez_core::prompt::wrap_user_query(text, false)),
         ts,
     ))
 }

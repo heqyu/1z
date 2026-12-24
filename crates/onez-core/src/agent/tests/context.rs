@@ -508,7 +508,7 @@ fn context_budget_trims_model_request_but_keeps_visible_history() {
     let old_text = format!("OLD {}", "x".repeat(200_000));
     let history = vec![
         AgentMessage::User(rpi_ai::types::UserMessage::new(
-            rpi_ai::types::UserContent::Text(old_text.clone()),
+            rpi_ai::types::UserContent::Text(crate::prompt::wrap_user_query(&old_text, false)),
             1,
         )),
         AgentMessage::Assistant(Box::new(rpi_ai::providers::faux::faux_assistant_message(
@@ -516,7 +516,10 @@ fn context_budget_trims_model_request_but_keeps_visible_history() {
             rpi_ai::types::StopReason::Stop,
         ))),
         AgentMessage::User(rpi_ai::types::UserMessage::new(
-            rpi_ai::types::UserContent::Text("recent question".into()),
+            rpi_ai::types::UserContent::Text(crate::prompt::wrap_user_query(
+                "recent question",
+                false,
+            )),
             3,
         )),
         AgentMessage::Assistant(Box::new(rpi_ai::providers::faux::faux_assistant_message(
@@ -560,9 +563,7 @@ fn context_budget_trims_model_request_but_keeps_visible_history() {
     assert_eq!(
         requests[0]
             .iter()
-            .map(|text| crate::prompt::unwrap_user_query(text)
-                .map(|(query, _)| query.to_string())
-                .unwrap_or_else(|| text.clone()))
+            .map(|text| crate::prompt::unwrap_user_query(text).0.to_string())
             .collect::<Vec<_>>(),
         vec!["recent question".to_string(), "latest prompt".to_string()]
     );
@@ -712,7 +713,7 @@ fn compact_session_summarizes_transcript_into_checkpoint_message() {
     let mut messages = Vec::new();
     for question in ["fix build", "check parser", "use option two"] {
         messages.push(AgentMessage::User(UserMessage::new(
-            UserContent::Text(question.into()),
+            UserContent::Text(crate::prompt::wrap_user_query(question, false)),
             1,
         )));
         let mut reply = rpi_ai::types::AssistantMessage::empty(

@@ -391,10 +391,7 @@ pub fn user_message_text(message: &UserMessage) -> String {
 /// Helpers written for user queries can use this instead of [`user_message_text`].
 pub fn user_message_display_text(message: &UserMessage) -> String {
     let raw = user_message_text(message);
-    match crate::prompt::unwrap_user_query(&raw) {
-        Some((query, _)) => query.to_string(),
-        None => raw,
-    }
+    crate::prompt::unwrap_user_query(&raw).0.to_string()
 }
 
 /// Image attachments of a user message, in order.
@@ -642,7 +639,7 @@ pub fn fork_at_user_message(
     let Some(AgentMessage::User(user)) = source.messages.get(message_index) else {
         return Err("只能从用户消息处分叉".into());
     };
-    let prompt = user_message_text(user);
+    let prompt = user_message_display_text(user);
     if prompt.trim().is_empty() {
         return Err("这条消息没有文本内容".into());
     }
@@ -1728,7 +1725,7 @@ mod tests {
     fn user(text: &str) -> AgentMessage {
         AgentMessage::User(UserMessage {
             role: UserRole,
-            content: UserContent::Text(text.to_string()),
+            content: UserContent::Text(crate::prompt::wrap_user_query(text, false)),
             timestamp: now_ms(),
         })
     }
