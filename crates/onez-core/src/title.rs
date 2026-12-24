@@ -55,7 +55,7 @@ pub fn fallback_title_from_session(session: &crate::session::Session) -> Option<
         rpi_agent::message::AgentMessage::User(user) => Some(user),
         _ => None,
     })?;
-    let text = crate::skills::display_user_text(&crate::session::user_message_text(first));
+    let text = crate::skills::display_user_text(&crate::session::user_message_display_text(first));
     if text.trim().is_empty() && !crate::session::user_message_images(first).is_empty() {
         Some("图片".to_string())
     } else {

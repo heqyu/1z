@@ -65,13 +65,27 @@ fn assemble_system_prompt_reads_skill_memory_and_instructions() {
     .unwrap();
     std::fs::write(workspace.join("AGENTS.md"), "Always run cargo test.").unwrap();
     let prompt = assemble_system_prompt(&paths, &workspace, "hy4-flash");
-    assert!(prompt.contains("Model: hy4-flash"));
-    assert!(prompt.contains("Prefer Chinese replies"));
-    assert!(prompt.contains("Always run cargo test."));
-    assert!(prompt.contains("<name>deploy</name>"));
+    assert!(!prompt.contains("Model: hy4-flash"));
+    assert!(!prompt.contains("Prefer Chinese replies"));
+    assert!(!prompt.contains("Always run cargo test."));
+    assert!(!prompt.contains("<name>deploy</name>"));
     assert!(prompt.contains("## Tools"));
 
-    // A user-level template overrides the repository template without rebuilding or restarting.
+    // Session-varying state lives in the session context message built when a session starts.
+    let context = crate::agent::build_session_context_for(
+        &paths,
+        &workspace,
+        "s-ctx-0001",
+        crate::mode::WorkMode::Collab,
+        true,
+    );
+    assert!(context.contains("Prefer Chinese replies"));
+    assert!(context.contains("Always run cargo test."));
+    assert!(context.contains("<name>deploy</name>"));
+    assert!(context.contains("Workspace:"));
+
+    // A user-level template overrides the repository template without rebuilding or restarting;
+    // session placeholders render empty because their content moved to the session context.
     std::fs::create_dir_all(&paths.home).unwrap();
     std::fs::write(
             paths.home.join("system.md"),
@@ -81,24 +95,23 @@ fn assemble_system_prompt_reads_skill_memory_and_instructions() {
     let custom = assemble_system_prompt(&paths, &workspace, "hy4-flash");
     assert!(custom.starts_with("CUSTOM TEMPLATE"));
     assert!(!custom.contains("You are 1z"));
-    assert!(custom.contains("Model: hy4-flash"));
-    assert!(custom.contains("Prefer Chinese replies"));
-    assert!(custom.contains("Always run cargo test."));
-    assert!(custom.contains("<name>deploy</name>"));
+    assert!(!custom.contains("Always run cargo test."));
+    assert!(!custom.contains("<name>deploy</name>"));
     let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
-fn static_overhead_counts_system_prompt_tools_and_goal() {
+fn static_overhead_counts_system_prompt_tools_and_mcp() {
     let (paths, workspace) = temp_workspace("overhead");
     let plain = estimate_static_overhead_tokens(&paths, &workspace, "m", &[], None);
     assert!(
         plain > 100,
         "system prompt + tool schemas must be counted: {plain}"
     );
+    // The goal moved to the user turn, so it no longer changes the static overhead.
     let with_goal =
         estimate_static_overhead_tokens(&paths, &workspace, "m", &[], Some("完成权限重构"));
-    assert!(with_goal > plain, "goal section should add tokens");
+    assert_eq!(with_goal, plain);
     let with_mcp =
         estimate_static_overhead_tokens(&paths, &workspace, "m", &["fake".to_string()], None);
     assert!(with_mcp > plain);
@@ -114,7 +127,19 @@ fn session_goal_is_injected_into_the_system_prompt() {
     script.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
         move |ctx| {
             if let Ok(mut slot) = seen_step.lock() {
-                slot.push(ctx.system_prompt.clone().unwrap_or_default());
+                slot.push(
+                    ctx.messages
+                        .iter()
+                        .filter_map(|message| match message {
+                            rpi_ai::types::Message::User(user) => match &user.content {
+                                rpi_ai::types::UserContent::Text(text) => Some(text.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
             }
             rpi_ai::providers::faux::faux_assistant_message("GOAL DONE", StopReason::Stop)
         },
@@ -144,6 +169,7 @@ fn session_goal_is_injected_into_the_system_prompt() {
         assert_eq!(prompts.len(), 1);
         assert!(prompts[0].contains("## Session goal"));
         assert!(prompts[0].contains("完成权限重构"));
+        assert!(prompts[0].contains("<user_query kind=\"user\">\ncontinue\n</user_query>"));
     }
     // In production the daemon coordinator persists the cleared goal when it receives
     // `SessionGoalCleared`; this test drives `AgentService` directly, so mirror that write.
@@ -158,7 +184,19 @@ fn session_goal_is_injected_into_the_system_prompt() {
     script2.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
         move |ctx| {
             if let Ok(mut slot) = seen_second.lock() {
-                slot.push(ctx.system_prompt.clone().unwrap_or_default());
+                slot.push(
+                    ctx.messages
+                        .iter()
+                        .filter_map(|message| match message {
+                            rpi_ai::types::Message::User(user) => match &user.content {
+                                rpi_ai::types::UserContent::Text(text) => Some(text.clone()),
+                                _ => None,
+                            },
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
             }
             rpi_ai::providers::faux::faux_assistant_message("NEXT", StopReason::Stop)
         },
@@ -233,6 +271,7 @@ fn auto_compaction_summarizes_before_a_turn_above_the_threshold() {
             _ => None,
         })
         .expect("auto compaction event");
+    // Non-empty history means the session context is not (re)built here: 4 history + summary.
     assert_eq!(compacted.len(), 5);
     assert!(crate::compact::is_compaction_summary(&compacted[4]));
     assert!(crate::compact::compaction_summary_text(&compacted[4]).contains("保留自动压缩摘要"));
@@ -519,11 +558,16 @@ fn context_budget_trims_model_request_but_keeps_visible_history() {
     let requests = seen.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(
-        requests[0],
+        requests[0]
+            .iter()
+            .map(|text| crate::prompt::unwrap_user_query(text)
+                .map(|(query, _)| query.to_string())
+                .unwrap_or_else(|| text.clone()))
+            .collect::<Vec<_>>(),
         vec!["recent question".to_string(), "latest prompt".to_string()]
     );
 
-    // The visible transcript still carries the whole history plus the new turn.
+    // Non-empty history: the visible transcript is the whole history plus the new turn.
     let messages = finished.0;
     assert_eq!(messages.len(), history.len() + 2);
     assert_eq!(user_text(&messages[0]), old_text);

@@ -11,8 +11,7 @@
 //!
 //! The `memory_read` / `memory_write` / `memory_delete` / `memory_list` tools own topic files
 //! and their index lines; any other line in `MEMORY.md` is preserved. The system prompt injects
-//! the indexes (capped) so full entries load on demand. Project context files (`AGENTS.md`,
-//! `CLAUDE.md`, ...) are read as standing instructions and shown alongside memory in the UI.
+//! the indexes (capped) so full entries load on demand. Project context files (`AGENTS.md`) are read as standing instructions and shown alongside memory in the UI.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -122,16 +121,13 @@ pub struct ContextFile {
     pub path: PathBuf,
     pub title: String,
     pub content: String,
+    /// True for the user-level `~/.agents/AGENTS.md` (static system prompt); the workspace file is
+    /// session context.
+    pub user_level: bool,
 }
 
-/// Project instruction candidates, first match wins (mirrors pi-rust's order).
-pub const CONTEXT_CANDIDATES: &[&str] = &[
-    "AGENTS.override.md",
-    "AGENTS.md",
-    "AGENTS.MD",
-    "CLAUDE.md",
-    "CLAUDE.MD",
-];
+/// Project instruction file inside the workspace root.
+pub const PROJECT_CONTEXT_FILE: &str = "AGENTS.md";
 
 fn normalize_newlines(text: &str) -> String {
     text.trim_start_matches('\u{feff}')
@@ -505,23 +501,22 @@ pub fn load_context_files(paths: &AppPaths, workspace: &Path) -> Vec<ContextFile
                 title: "用户指令 · AGENTS.md".to_string(),
                 path: user_file,
                 content,
+                user_level: true,
             });
         }
     }
-    for name in CONTEXT_CANDIDATES {
-        let candidate = workspace.join(name);
-        if candidate.is_file() {
-            if let Ok(content) = fs::read_to_string(&candidate) {
-                let content = normalize_newlines(&content).trim().to_string();
-                if !content.is_empty() {
-                    out.push(ContextFile {
-                        title: format!("项目指令 · {name}"),
-                        path: candidate,
-                        content,
-                    });
-                }
+    let project_file = workspace.join(PROJECT_CONTEXT_FILE);
+    if project_file.is_file() {
+        if let Ok(content) = fs::read_to_string(&project_file) {
+            let content = normalize_newlines(&content).trim().to_string();
+            if !content.is_empty() {
+                out.push(ContextFile {
+                    title: format!("项目指令 · {PROJECT_CONTEXT_FILE}"),
+                    path: project_file,
+                    content,
+                    user_level: false,
+                });
             }
-            break;
         }
     }
     out
@@ -638,20 +633,33 @@ mod tests {
     }
 
     #[test]
-    fn context_files_prefer_override_and_agents() {
+    fn context_files_use_user_agents_and_workspace_agents_only() {
         let dir = std::env::temp_dir().join(format!("1z-ctx-test-{}", crate::util::new_id("t")));
         let ws = dir.join("ws");
         fs::create_dir_all(&ws).unwrap();
-        fs::write(ws.join("CLAUDE.md"), "claude instructions").unwrap();
         let paths = AppPaths::at(dir.join("home"));
-        let files = load_context_files(&paths, &ws);
-        assert_eq!(files.len(), 1);
-        assert!(files[0].title.contains("CLAUDE.md"));
+        // No user file and no workspace file.
+        assert!(load_context_files(&paths, &ws).is_empty());
+        // Other workspace names are ignored.
+        fs::write(ws.join("CLAUDE.md"), "claude instructions").unwrap();
+        fs::write(ws.join("AGENTS.override.md"), "override instructions").unwrap();
+        assert!(load_context_files(&paths, &ws).is_empty());
+        // Workspace AGENTS.md is the project entry.
         fs::write(ws.join("AGENTS.md"), "agents instructions").unwrap();
         let files = load_context_files(&paths, &ws);
         assert_eq!(files.len(), 1);
         assert!(files[0].title.contains("AGENTS.md"));
+        assert!(!files[0].user_level);
         assert_eq!(files[0].content, "agents instructions");
+        // User file lives at <agents home>/AGENTS.md (next to .agents/skills).
+        fs::create_dir_all(&paths.agents_home).unwrap();
+        fs::write(paths.user_context_file(), "user instructions").unwrap();
+        let files = load_context_files(&paths, &ws);
+        assert_eq!(files.len(), 2);
+        assert!(files[0].user_level);
+        assert_eq!(files[0].content, "user instructions");
+        assert_eq!(files[0].path, paths.agents_home.join("AGENTS.md"));
+        assert!(!files[1].user_level);
         let _ = fs::remove_dir_all(dir);
     }
 }

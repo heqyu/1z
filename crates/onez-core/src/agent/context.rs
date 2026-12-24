@@ -10,6 +10,7 @@ use crate::prompt::{
     PromptParts,
 };
 use crate::skills::load_skills;
+use crate::util;
 use std::sync::Arc;
 
 /// Assembles the system prompt exactly as a run would for `workspace` and `model`: reads the
@@ -133,54 +134,64 @@ pub fn checkpoint_prompt_section(
     }
 }
 
-/// Assembles the system prompt exactly as a run in `options.mode` would: the mode's template
-/// filled with the current skills, memory and project instruction files. Blank mode yields an
-/// empty prompt without reading any of them.
+/// Renders the session's context message (`## Session context`): workspace, platform, scratch
+/// directory, git baseline, project instructions, memory indexes and skills — fixed when the
+/// session starts. `fresh` is true for a brand-new session (workspace git baseline is taken),
+/// false when the message is re-sent after compaction dropped it from the active context.
+pub fn build_session_context_for(
+    paths: &AppPaths,
+    workspace: &std::path::Path,
+    session_id: &str,
+    mode: WorkMode,
+    fresh: bool,
+) -> String {
+    let skills = load_skills(&paths.skill_roots(workspace)).skills;
+    let memory = load_memory(paths, workspace);
+    let context_files = load_context_files(paths, workspace);
+    let user_memory_dir = paths.user_memory_dir();
+    let started = util::timestamp_date(util::now_ms());
+    crate::prompt::build_session_context(&crate::prompt::SessionContextParts {
+        workspace,
+        session_id,
+        platform: std::env::consts::OS,
+        started_date: started,
+        skills: &skills,
+        memory: &memory,
+        context_files: &context_files,
+        user_memory_dir: Some(&user_memory_dir),
+        mcp_servers: &[],
+        mode,
+        fresh,
+    })
+}
+
+/// Assembles the static system prompt exactly as a run in `options.mode` would: the mode's
+/// template with fixed content (role, user-level instructions, checkpoint commands). Sessions
+/// and their project state live in the session context message instead. Blank mode yields an
+/// empty prompt.
 pub fn assemble_system_prompt_with(
     paths: &AppPaths,
     workspace: &std::path::Path,
     model: &str,
     options: &PromptOptions<'_>,
 ) -> String {
+    let _ = (workspace, model, options.mcp_servers, options.goal, options.disabled_skills, options.session_id);
     let mode = options.mode;
     if !mode.uses_prompt() {
         return String::new();
     }
-    let mut skills = load_skills(&paths.skill_roots(workspace)).skills;
-    if !options.disabled_skills.is_empty() {
-        skills.retain(|skill| {
-            !options
-                .disabled_skills
-                .iter()
-                .any(|name| name == &skill.name)
-        });
-    }
-    let memory = load_memory(paths, workspace);
     let context_files = load_context_files(paths, workspace);
     let tools = active_tool_names_for(mode);
     let template = load_mode_template(paths, mode);
-    let user_memory_dir = paths.user_memory_dir();
-    let mcp_servers: &[String] = if mode.uses_mcp() {
-        options.mcp_servers
-    } else {
-        &[]
-    };
     build_system_prompt_with_template(
         &PromptParts {
-            workspace,
-            skills: &skills,
-            memory: &memory,
-            context_files: &context_files,
+            user_instructions: &context_files,
             tools: &tools,
-            model,
-            mcp_servers,
-            goal: options.goal,
-            session_id: options.session_id,
             mode: ModePrompt {
                 mode,
                 role: options.role,
                 checkpoint: options.checkpoint.clone(),
-                user_memory_dir: Some(&user_memory_dir),
+                user_memory_dir: None,
             },
         },
         &template,
@@ -197,24 +208,11 @@ pub struct SystemPromptTokens {
     pub mcp: u64,
 }
 
-fn markdown_section<'a>(prompt: &'a str, header: &str) -> &'a str {
-    let Some(start) = prompt.find(header) else {
-        return "";
-    };
-    let before_ok = start == 0 || prompt.as_bytes()[start - 1] == b'\n';
-    if !before_ok {
-        return "";
-    }
-    let rest = &prompt[start + header.len()..];
-    let end = rest
-        .match_indices("\n## ")
-        .map(|(index, _)| index)
-        .next()
-        .unwrap_or(rest.len());
-    &prompt[start..start + header.len() + end]
-}
-
 /// Splits the assembled system prompt into base/skills/project-instructions/MCP token estimates.
+///
+/// With the static system prompt those session-varying sections now live in the session context
+/// message, so `skills`, `project_instructions` and `mcp` are reported as zero and `base` covers
+/// the whole static prompt.
 pub fn system_prompt_tokens(
     paths: &AppPaths,
     workspace: &std::path::Path,
@@ -245,10 +243,9 @@ pub fn system_prompt_tokens_with(
 ) -> SystemPromptTokens {
     let prompt = assemble_system_prompt_with(paths, workspace, model, options);
     let total = crate::util::estimate_tokens(&prompt);
-    let skills = crate::util::estimate_tokens(markdown_section(&prompt, "## Skills"));
-    let project_instructions =
-        crate::util::estimate_tokens(markdown_section(&prompt, "## Project instructions"));
-    let mcp = crate::util::estimate_tokens(markdown_section(&prompt, "## MCP"));
+    let skills: u64 = 0;
+    let project_instructions: u64 = 0;
+    let mcp: u64 = 0;
     let parts = skills
         .saturating_add(project_instructions)
         .saturating_add(mcp);
@@ -331,8 +328,9 @@ pub fn estimate_static_overhead_tokens_with(
     model: &str,
     options: &PromptOptions<'_>,
 ) -> u64 {
-    let prompt = assemble_system_prompt_with(paths, workspace, model, options);
-    let mut tokens = crate::util::estimate_tokens(&prompt);
+    let mut tokens = crate::util::estimate_tokens(&assemble_system_prompt_with(
+        paths, workspace, model, options,
+    ));
     tokens = tokens.saturating_add(builtin_tool_schema_tokens_for(
         paths,
         workspace,

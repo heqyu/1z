@@ -185,7 +185,7 @@ pub(super) fn collect_changes(
             current_turn += 1;
             turns.push(TurnAccumulator {
                 index: current_turn,
-                prompt: session::user_message_text(user),
+                prompt: session::user_message_display_text(user),
                 files: Vec::new(),
             });
             continue;
@@ -292,7 +292,7 @@ pub(super) fn collect_snapshot_changes(
     for message in &session.messages {
         if let AgentMessage::User(user) = message {
             turn_index += 1;
-            prompt = session::user_message_text(user);
+            prompt = session::user_message_display_text(user);
         }
     }
     let turns = if files.is_empty() || turn_index == 0 {
@@ -430,7 +430,7 @@ impl ArtifactContext {
         for message in &session.messages {
             match message {
                 AgentMessage::User(user) => {
-                    prompt_text.push_str(&session::user_message_text(user).to_lowercase());
+                    prompt_text.push_str(&session::user_message_display_text(user).to_lowercase());
                     prompt_text.push('\n');
                 }
                 AgentMessage::Assistant(assistant) => {

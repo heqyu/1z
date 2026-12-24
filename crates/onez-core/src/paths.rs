@@ -16,7 +16,7 @@
 //! Per workspace (project level):
 //! - `<workspace>/.1z/memory/` — project memory (`MEMORY.md` index plus topic files)
 //! - `<workspace>/.1z/review.md` — per-project review rules injected into `review` subagents
-//! - `<workspace>/AGENTS.md` / `CLAUDE.md` (project instructions, read-only context)
+//! - `<workspace>/AGENTS.md` (project instructions, read-only context)
 
 use std::path::{Path, PathBuf};
 
@@ -152,8 +152,9 @@ impl AppPaths {
         self.home.join("memory")
     }
 
+    /// User-level standing instructions: `~/.agents/AGENTS.md` (the parent of [`agents_home`]).
     pub fn user_context_file(&self) -> PathBuf {
-        self.home.join("AGENTS.md")
+        self.agents_home.join("AGENTS.md")
     }
 
     /// Project-level skills directory (`<workspace>/.agents/skills`).

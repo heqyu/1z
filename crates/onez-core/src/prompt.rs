@@ -1,28 +1,33 @@
-//! System prompt assembly: per-mode Markdown template, role, checkpoint, environment, memory,
-//! project instructions and skills.
+//! Prompt assembly. Two layers keep the prompt-cache prefix stable:
+//!
+//! - the **system prompt** is static: the mode template with its fixed placeholders filled
+//!   (`role`, `checkpoint`, `tools`) and every session-varying section left to the context;
+//! - the **session context** is built once when a session starts and sent as its first user
+//!   message: workspace paths, scratch directory, git baseline, project instructions, memory and
+//!   skills.
+//!
+//! Every user turn is wrapped in `<user_query>` and tagged with whether it is the user's own
+//! message or a steering message sent while a run was active.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::memory::{ContextFile, MemoryState, MAX_INDEX_CONTEXT_CHARS};
 use crate::mode::WorkMode;
 use crate::paths::AppPaths;
 use crate::skills::{format_skills_for_prompt, Skill};
-use crate::util::today_date;
 
-/// Everything that feeds the system prompt for one run.
+/// Everything that feeds the static system prompt for one run. Session-varying state (workspace
+/// paths, scratch directory, git baseline, project instructions, memory indexes and skills) is
+/// built by [`build_session_context`] and sent as the session's context message instead, so the
+/// system prompt stays identical across sessions and keeps the prompt cache prefix stable.
 pub struct PromptParts<'a> {
-    pub workspace: &'a Path,
-    pub skills: &'a [Skill],
-    pub memory: &'a MemoryState,
-    pub context_files: &'a [ContextFile],
+    /// User-level standing instructions (`~/.agents/AGENTS.md`); project instructions live in the
+    /// session context and override these on conflict.
+    pub user_instructions: &'a [ContextFile],
     pub tools: &'a [&'a str],
-    pub model: &'a str,
-    /// Ids of the globally configured MCP servers active for this run.
-    pub mcp_servers: &'a [String],
-    /// Session goal set with `/goal`, injected into the next run and cleared on completion.
-    pub goal: Option<&'a str>,
-    /// Id of the session this prompt is built for; selects the per-session scratch directory.
-    pub session_id: &'a str,
     /// Work mode and the inputs only some modes render.
     pub mode: ModePrompt<'a>,
 }
@@ -34,10 +39,33 @@ pub struct ModePrompt<'a> {
     pub mode: WorkMode,
     /// The user's role and scope of responsibility (`{{role}}`).
     pub role: Option<&'a str>,
-    /// Workspace snapshot of the current run (`{{checkpoint}}`).
+    /// Workspace snapshot of the current run (`{{checkpoint}}`); rendered with the user turn,
+    /// never in the static system prompt.
     pub checkpoint: CheckpointSection,
     /// User-level memory directory; PTC names it so notes can be read with the shell.
     pub user_memory_dir: Option<&'a Path>,
+}
+
+/// Inputs of the session context message built when a session starts.
+pub struct SessionContextParts<'a> {
+    pub workspace: &'a Path,
+    pub session_id: &'a str,
+    pub platform: &'a str,
+    pub started_date: String,
+    pub skills: &'a [Skill],
+    pub memory: &'a MemoryState,
+    /// Standing instruction files; user-level entries are excluded (they live in the system
+    /// prompt) and workspace entries are included here.
+    pub context_files: &'a [ContextFile],
+    /// Memory directories named in the PTC read-only memory section.
+    pub user_memory_dir: Option<&'a Path>,
+    /// MCP servers active for this session (empty when the mode does not connect MCP).
+    pub mcp_servers: &'a [String],
+    /// Work mode of the session, so the context can describe mode-specific resources.
+    pub mode: WorkMode,
+    /// True for a brand-new session: the git baseline is captured now. False when the context
+    /// message is re-sent after compaction, where only the stable parts are repeated.
+    pub fresh: bool,
 }
 
 /// What the `{{checkpoint}}` placeholder renders.
@@ -225,7 +253,7 @@ the first time it affects a decision."
     }
 }
 
-fn checkpoint_section(checkpoint: &CheckpointSection) -> String {
+pub fn checkpoint_section(checkpoint: &CheckpointSection) -> String {
     match checkpoint {
         CheckpointSection::None => String::new(),
         CheckpointSection::Pending => "## Checkpoint\nA snapshot of the workspace is taken when \
@@ -266,7 +294,6 @@ when relevant.\n",
     out.push_str(&memory_indexes(memory, BROWSE_WITH_TOOLS));
     out
 }
-
 /// Per-session scratch directory, relative to the workspace. Sessions running in the same
 /// workspace get separate scratch directories so parallel agents do not clobber each other.
 pub fn session_tmp_dir(session_id: &str) -> String {
@@ -277,7 +304,7 @@ pub fn session_tmp_dir(session_id: &str) -> String {
     }
 }
 
-fn goal_section(goal: Option<&str>) -> String {
+pub fn goal_section(goal: Option<&str>) -> String {
     let Some(goal) = goal.map(str::trim).filter(|goal| !goal.is_empty()) else {
         return String::new();
     };
@@ -286,21 +313,6 @@ fn goal_section(goal: Option<&str>) -> String {
     )
 }
 
-fn context_section(files: &[ContextFile]) -> String {
-    if files.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from("## Project instructions\nStanding instructions from files in this workspace. Follow them.\n\n<project_context>\n");
-    for file in files {
-        out.push_str(&format!(
-            "<file path=\"{}\">\n{}\n</file>\n",
-            file.path.to_string_lossy(),
-            file.content.trim()
-        ));
-    }
-    out.push_str("</project_context>");
-    out
-}
 
 fn render_template(template: &str, sections: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len());
@@ -351,71 +363,232 @@ pub fn build_system_prompt(parts: &PromptParts<'_>) -> String {
     build_system_prompt_with_template(parts, default_mode_template(parts.mode.mode))
 }
 
-/// Assembles the full system prompt from `template`; placeholders are filled with the dynamic
-/// sections and unknown placeholders are left untouched. The blank mode has no system prompt:
-/// the result is empty whatever the template says.
+/// User-level standing instructions shown in the static system prompt. Workspace instruction
+/// files are part of the session context and take precedence on conflict.
+fn user_instructions_section(files: &[ContextFile]) -> String {
+    let files: Vec<&ContextFile> = files.iter().filter(|file| file.user_level).collect();
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("## User-level instructions\nStanding instructions from the user's own files, applied to every workspace. Workspace instructions in the session context take precedence on conflict.\n\n<user_context>\n");
+    for file in files {
+        out.push_str(&format!(
+            "<file path=\"{}\">\n{}\n</file>\n",
+            file.path.to_string_lossy(),
+            file.content.trim()
+        ));
+    }
+    out.push_str("</user_context>");
+    out
+}
+
+/// Fills the static system prompt from `template`. Only fixed content (role and user-level
+/// instructions) is resolved here; session-varying placeholders (`environment`, `goal`, `memory`,
+/// `project_instructions`, `skills`) are left empty and rendered by [`build_session_context`].
+/// The blank mode has no system prompt: the result is empty whatever the template says.
 pub fn build_system_prompt_with_template(parts: &PromptParts<'_>, template: &str) -> String {
     if !parts.mode.mode.uses_prompt() {
         return String::new();
     }
-    let mcp_section = if parts.mcp_servers.is_empty() || !parts.mode.mode.uses_mcp() {
-        String::new()
-    } else {
-        format!(
-            "## MCP\nTools whose names start with `mcp__` come from configured MCP servers ({}). Use them like built-in tools when they help.",
-            parts.mcp_servers.join(", ")
-        )
-    };
-
-    let platform = std::env::consts::OS;
-    let tmp_dir = session_tmp_dir(parts.session_id);
-    let environment_section = format!(
-        "## Environment\n<environment>\nWorkspace: {}\nPlatform: {platform}\nToday: {}\nModel: {}\nSession ID: {}\nTemp dir: {}\n</environment>",
-        parts.workspace.to_string_lossy(),
-        today_date(),
-        parts.model,
-        parts.session_id,
-        tmp_dir,
-    );
-
-    let memory = if parts.mode.mode == WorkMode::Ptc {
-        shell_memory_section(parts.memory, parts.mode.user_memory_dir, parts.workspace)
-    } else {
-        memory_section(parts.memory, parts.tools)
-    };
     let role = role_section(parts.mode.role);
-    let checkpoint = checkpoint_section(&parts.mode.checkpoint);
-    let project_section = context_section(parts.context_files);
-    let skills = format_skills_for_prompt(parts.skills);
-    let skills_section = if skills.is_empty() {
-        String::new()
-    } else {
-        format!("## Skills\n{skills}")
-    };
-
-    let goal = goal_section(parts.goal);
-    let template = template.replace("\r\n", "\n").replace('\r', "\n");
-    let template_has_goal = template.contains("{{goal}}");
+    let user_section = user_instructions_section(parts.user_instructions);
+    let static_template = template.replace("\r\n", "\n").replace('\r', "\n");
     let filled = render_template(
-        &template,
+        &static_template,
         &[
             ("role", &role),
-            ("checkpoint", &checkpoint),
-            ("mcp", &mcp_section),
-            ("environment", &environment_section),
-            ("goal", &goal),
-            ("memory", &memory),
-            ("project_instructions", &project_section),
-            ("skills", &skills_section),
+            ("checkpoint", ""),
+            ("mcp", ""),
+            ("environment", ""),
+            ("goal", ""),
+            ("memory", ""),
+            ("project_instructions", ""),
+            ("skills", ""),
         ],
     );
-    // Custom templates without a `{{goal}}` placeholder still receive an active session goal.
-    let filled = if !template_has_goal && !goal.is_empty() {
-        format!("{filled}\n\n{goal}")
-    } else {
+    let filled = if user_section.is_empty() {
         filled
+    } else {
+        format!("{filled}\n\n{user_section}")
     };
     finish_prompt(&filled)
+}
+
+/// Renders the per-session context message: the state of the project and the session's own
+/// resources, fixed when the session starts. It is sent as the session's first user message so
+/// later turns (and other sessions) keep a stable system prompt.
+pub fn build_session_context(parts: &SessionContextParts<'_>) -> String {
+    let mut out = String::from("## Session context\nThis describes the project and the resources available for this session. It is fixed at the start of the conversation; earlier turns keep that state even if files on disk change.\n\n");
+    let workspace = parts.workspace.to_string_lossy();
+    let tmp_dir = session_tmp_dir(parts.session_id);
+    out.push_str(&format!(
+        "### Environment\n<environment>\nWorkspace: {workspace}\nPlatform: {}\nStarted: {}\nSession ID: {}\nTemp dir: {}\n</environment>\n\n",
+        parts.platform, parts.started_date, parts.session_id, tmp_dir
+    ));
+    if parts.fresh {
+        if let Some(git) = git_baseline(parts.workspace) {
+            out.push_str(&format!("### Git\n<git>\n{git}\n</git>\n\n"));
+        }
+    }
+    out.push_str("### Project instructions\n");
+    let project_files: Vec<&ContextFile> = parts
+        .context_files
+        .iter()
+        .filter(|file| !file.user_level)
+        .collect();
+    if project_files.is_empty() {
+        out.push_str("(none)\n");
+    } else {
+        out.push_str("Standing instructions from files in this workspace. Follow them. If they conflict with the user-level instructions in the system prompt, these project instructions take precedence.\n\n<project_context>\n");
+        for file in project_files {
+            out.push_str(&format!(
+                "<file path=\"{}\">\n{}\n</file>\n",
+                file.path.to_string_lossy(),
+                file.content.trim()
+            ));
+        }
+        out.push_str("</project_context>\n");
+    }
+    out.push('\n');
+    let memory = if parts.mode == WorkMode::Ptc {
+        shell_memory_section(parts.memory, parts.user_memory_dir, parts.workspace)
+    } else {
+        memory_section(parts.memory, &[])
+    };
+    out.push_str(&memory);
+    out.push_str("\n\n");
+    let skills = format_skills_for_prompt(parts.skills);
+    if skills.is_empty() {
+        out.push_str("### Skills\n(no skills available)\n");
+    } else {
+        out.push_str(&format!("### Skills\n{skills}\n"));
+    }
+    if parts.mode.uses_mcp() && !parts.mcp_servers.is_empty() {
+        out.push_str(&format!(
+            "\n### MCP\nTools whose names start with `mcp__` come from configured MCP servers ({}) for this session. Use them like built-in tools when they help.\n",
+            parts.mcp_servers.join(", ")
+        ));
+    }
+    out.trim_end().to_string()
+}
+
+/// Wraps one user turn. `kind` records whether the text is the user's own message (`user`) or a
+/// steering message sent while a run was active (`steer`).
+pub fn wrap_user_query(text: &str, steer: bool) -> String {
+    let kind = if steer { "steer" } else { "user" };
+    format!("<user_query kind=\"{kind}\">\n{text}\n</user_query>")
+}
+
+/// Builds the full user-turn text: optional checkpoint commands and session goal, then the
+/// query wrapped in `<user_query kind="...">`. Empty checkpoint/goal sections add nothing.
+pub fn user_turn_text(text: &str, steer: bool, checkpoint: &str, goal: &str) -> String {
+    let mut out = String::new();
+    if !checkpoint.trim().is_empty() {
+        out.push_str(checkpoint.trim_end());
+        out.push_str("\n\n");
+    }
+    if !goal.trim().is_empty() {
+        out.push_str(goal.trim_end());
+        out.push_str("\n\n");
+    }
+    out.push_str(&wrap_user_query(text, steer));
+    out
+}
+
+/// Strips [`wrap_user_query`] from a stored user message, tolerating leading checkpoint/goal
+/// paragraphs. Returns the original query text and whether it was a steering message; plain text
+/// passes through unchanged (`None`).
+pub fn unwrap_user_query(text: &str) -> Option<(&str, bool)> {
+    let marker = "<user_query kind=\"";
+    let start = text.find(marker)?;
+    let rest = &text[start + marker.len()..];
+    let (kind, rest) = rest.split_once("\">")?;
+    let steer = match kind {
+        "user" => false,
+        "steer" => true,
+        _ => return None,
+    };
+    let rest = rest.strip_prefix('\n')?;
+    let end = rest.rfind("</user_query>")?;
+    let inner = rest[..end].strip_suffix('\n').unwrap_or(&rest[..end]);
+    Some((inner, steer))
+}
+
+/// Git state of `workspace` at session start: the current branch/head, working-tree summary and
+/// the user's most recent commits. Returns `None` outside a git repository or when git fails.
+fn git_baseline(workspace: &Path) -> Option<String> {
+    let run = |args: &[&str]| -> Option<String> {
+        let mut child = Command::new("git")
+            .args(args)
+            .current_dir(workspace)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match child.try_wait().ok()? {
+                Some(status) => {
+                    if !status.success() {
+                        return None;
+                    }
+                    let mut buf = String::new();
+                    child.stdout.take()?.read_to_string(&mut buf).ok()?;
+                    return Some(buf.trim().to_string());
+                }
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                None => std::thread::sleep(Duration::from_millis(15)),
+            }
+        }
+    };
+    run(&["rev-parse", "--is-inside-work-tree"])?;
+    let branch = run(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    let head = run(&["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    let mut out = String::new();
+    out.push_str(&format!("- Branch: {branch}\n"));
+    if !head.is_empty() {
+        out.push_str(&format!("- HEAD: {head}\n"));
+    }
+    let status = run(&["status", "--short"]).unwrap_or_default();
+    if status.is_empty() {
+        out.push_str("- Working tree at session start: clean\n");
+    } else {
+        let lines: Vec<&str> = status.lines().take(20).collect();
+        let more = status.lines().count().saturating_sub(lines.len());
+        out.push_str("- Working tree at session start:\n");
+        for line in lines {
+            out.push_str(&format!("  {line}\n"));
+        }
+        if more > 0 {
+            out.push_str(&format!("  … {more} more entries\n"));
+        }
+    }
+    let user_name = run(&["config", "user.name"]).unwrap_or_default();
+    let mut log_args: Vec<&str> = vec!["log", "-10", "--pretty=format:%h %s"];
+    let author = user_name.trim();
+    let author_filter = (!author.is_empty())
+        .then(|| format!("--author={author}"));
+    if let Some(filter) = author_filter.as_deref() {
+        log_args.insert(1, filter);
+    }
+    let log = run(&log_args).unwrap_or_default();
+    if log.is_empty() {
+        out.push_str("- Recent commits by the user: (none)\n");
+    } else {
+        out.push_str(&format!("- Recent commits by the user ({author}):\n"));
+        for line in log.lines().take(10) {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    Some(out.trim_end().to_string())
 }
 
 #[cfg(test)]
@@ -425,9 +598,26 @@ mod tests {
     use crate::skills::{Skill, SkillScope};
     use std::path::PathBuf;
 
-    #[test]
-    fn prompt_includes_memory_context_and_skills() {
-        let skill = Skill {
+    fn user_ctx(content: &str) -> Vec<ContextFile> {
+        vec![ContextFile {
+            path: PathBuf::from("/home/.agents/AGENTS.md"),
+            title: "用户指令 · AGENTS.md".into(),
+            content: content.into(),
+            user_level: true,
+        }]
+    }
+
+    fn project_ctx(content: &str) -> Vec<ContextFile> {
+        vec![ContextFile {
+            path: PathBuf::from("/ws/AGENTS.md"),
+            title: "项目指令 · AGENTS.md".into(),
+            content: content.into(),
+            user_level: false,
+        }]
+    }
+
+    fn sample_skill() -> Skill {
+        Skill {
             name: "release".into(),
             description: "Cut a release".into(),
             content: "Run the release script".into(),
@@ -435,37 +625,47 @@ mod tests {
             scope: SkillScope::Project,
             disable_model_invocation: false,
             link_target: None,
-        };
-        let memory = MemoryState {
+        }
+    }
+
+    fn sample_memory() -> MemoryState {
+        MemoryState {
             user_index: "- [Reply style](reply_style.md) — Prefer Chinese replies".into(),
             project_index: "- [Rust edition](rust_edition.md) — Uses Rust edition 2021".into(),
             ..Default::default()
-        };
-        let context = vec![ContextFile {
-            path: PathBuf::from("/ws/AGENTS.md"),
-            title: "项目指令 · AGENTS.md".into(),
-            content: "Always run cargo test.".into(),
-        }];
-        let tools = [
-            "read",
-            "write",
-            "edit",
-            "bash",
-            "memory_read",
-            "memory_write",
-            "memory_delete",
-            "memory_list",
-        ];
-        let prompt = build_system_prompt(&PromptParts {
-            workspace: Path::new("/ws"),
-            skills: std::slice::from_ref(&skill),
-            memory: &memory,
-            context_files: &context,
-            tools: &tools,
-            model: "test-model",
+        }
+    }
+
+    fn context_parts<'a>(
+        workspace: &'a Path,
+        skills: &'a [Skill],
+        memory: &'a MemoryState,
+        context_files: &'a [ContextFile],
+        mode: WorkMode,
+        fresh: bool,
+    ) -> SessionContextParts<'a> {
+        SessionContextParts {
+            workspace,
+            session_id: "s-ctx-0001",
+            platform: "windows",
+            started_date: "2026-01-02".into(),
+            skills,
+            memory,
+            context_files,
+            user_memory_dir: None,
             mcp_servers: &[],
-            goal: None,
-            session_id: "",
+            mode,
+            fresh,
+        }
+    }
+
+    #[test]
+    fn system_prompt_is_static_and_carries_user_instructions() {
+        let context = user_ctx("Reply in Chinese.");
+        let tools = ["read", "bash", "memory_read", "memory_list"];
+        let prompt = build_system_prompt(&PromptParts {
+            user_instructions: &context,
+            tools: &tools,
             mode: ModePrompt::default(),
         });
         assert!(prompt.contains("You are 1z"));
@@ -473,42 +673,95 @@ mod tests {
         assert!(prompt.contains("do not paste a diff"));
         assert!(prompt.contains("Changes/diff panel"));
         assert!(prompt.contains("## Live progress and final reply"));
-        assert!(prompt.contains("between tool calls share key progress"));
-        assert!(prompt.contains("folded away"));
-        assert!(prompt.contains("A persistent memory system is available"));
-        assert!(prompt.contains("<user_memory_index>"));
-        assert!(prompt.contains("<project_memory_index>"));
-        assert!(prompt.contains("- [Reply style](reply_style.md) — Prefer Chinese replies"));
-        assert!(prompt.contains("- [Rust edition](rust_edition.md) — Uses Rust edition 2021"));
-        assert!(!prompt.contains("call the `memory` tool"));
-        assert!(prompt.contains("Always run cargo test."));
-        assert!(prompt.contains("<available_skills>"));
-        assert!(prompt.contains("<name>release</name>"));
-        assert!(prompt.contains("Model: test-model"));
-        assert!(!prompt.contains("Permissions"));
+        assert!(prompt.contains("## User-level instructions"));
+        assert!(prompt.contains("Reply in Chinese."));
+        assert!(prompt.contains("take precedence on conflict"));
+        // Session state does not leak into the static system prompt.
+        assert!(!prompt.contains("## Environment"));
+        assert!(!prompt.contains("## Memory"));
+        assert!(!prompt.contains("## Skills"));
+        assert!(!prompt.contains("## Project instructions"));
+        assert!(!prompt.contains("## MCP"));
         assert!(!prompt.contains("{{"));
-        assert!(!prompt.contains("`fastsh`"));
     }
 
     #[test]
-    fn environment_names_session_and_per_session_temp_dir() {
-        let memory = MemoryState::default();
+    fn system_prompt_ignores_project_level_instruction_files() {
+        let files = vec![
+            ContextFile {
+                path: PathBuf::from("/home/.agents/AGENTS.md"),
+                title: "用户指令 · AGENTS.md".into(),
+                content: "user rule".into(),
+                user_level: true,
+            },
+            ContextFile {
+                path: PathBuf::from("/ws/AGENTS.md"),
+                title: "项目指令 · AGENTS.md".into(),
+                content: "project rule".into(),
+                user_level: false,
+            },
+        ];
         let prompt = build_system_prompt(&PromptParts {
-            workspace: Path::new("/ws"),
-            skills: &[],
-            memory: &memory,
-            context_files: &[],
+            user_instructions: &files,
             tools: &[],
-            model: "m",
-            mcp_servers: &[],
-            goal: None,
-            session_id: "s-abc-0001",
             mode: ModePrompt::default(),
         });
-        assert!(prompt.contains("Session ID: s-abc-0001"));
-        assert!(prompt.contains("Temp dir: .1z/tmp/s-abc-0001"));
-        assert!(prompt.contains("`Temp dir` from `<environment>`"));
-        assert!(!prompt.contains("system temp directory"));
+        assert!(prompt.contains("user rule"));
+        assert!(!prompt.contains("project rule"));
+    }
+
+    #[test]
+    fn session_context_carries_project_state_and_skills() {
+        let skill = sample_skill();
+        let memory = sample_memory();
+        let project = project_ctx("Always run cargo test.");
+        let body = build_session_context(&context_parts(
+            Path::new("/ws"),
+            std::slice::from_ref(&skill),
+            &memory,
+            &project,
+            WorkMode::Collab,
+            true,
+        ));
+        assert!(body.contains("## Session context"));
+        assert!(body.contains("Workspace: /ws"));
+        assert!(body.contains("Platform: windows"));
+        assert!(body.contains("Started: 2026-01-02"));
+        assert!(body.contains("Session ID: s-ctx-0001"));
+        assert!(body.contains("Temp dir: .1z/tmp/s-ctx-0001"));
+        assert!(body.contains("project instructions take precedence"));
+        assert!(body.contains("Always run cargo test."));
+        assert!(body.contains("<user_memory_index>"));
+        assert!(body.contains("<project_memory_index>"));
+        assert!(body.contains("- [Reply style](reply_style.md) — Prefer Chinese replies"));
+        assert!(body.contains("<available_skills>"));
+        assert!(body.contains("<name>release</name>"));
+        assert!(!body.contains("Reply in Chinese."));
+    }
+
+    #[test]
+    fn session_context_skips_git_baseline_when_not_fresh() {
+        let memory = MemoryState::default();
+        let fresh = build_session_context(&context_parts(
+            Path::new("/ws"),
+            &[],
+            &memory,
+            &[],
+            WorkMode::Ptc,
+            true,
+        ));
+        let stale = build_session_context(&context_parts(
+            Path::new("/ws"),
+            &[],
+            &memory,
+            &[],
+            WorkMode::Ptc,
+            false,
+        ));
+        assert!(!stale.contains("### Git"));
+        assert!(stale.contains("Started: 2026-01-02"));
+        // Outside a git repository the fresh context has no Git section either.
+        assert!(!fresh.contains("### Git\n"));
     }
 
     #[test]
@@ -527,45 +780,172 @@ mod tests {
                 .join("\n"),
             ..Default::default()
         };
-        let tools = ["memory_read", "memory_list"];
-        let prompt = build_system_prompt(&PromptParts {
-            workspace: Path::new("/ws"),
-            skills: &[],
-            memory: &memory,
-            context_files: &[],
-            tools: &tools,
-            model: "m",
-            mcp_servers: &[],
-            goal: None,
-            session_id: "s-test-0001",
-            mode: ModePrompt::default(),
-        });
-        assert!(prompt.contains("- [User note](user_note.md) — short"));
-        assert!(prompt.contains("(index truncated; use memory_list / memory_read to browse)"));
-        assert!(!prompt.contains("Note 400"));
-        assert!(prompt.len() < memory.project_index.len());
+        let body = build_session_context(&context_parts(
+            Path::new("/ws"),
+            &[],
+            &memory,
+            &[],
+            WorkMode::Collab,
+            false,
+        ));
+        assert!(body.contains("- [User note](user_note.md) — short"));
+        assert!(body.contains("(index truncated; use memory_list / memory_read to browse)"));
+        assert!(!body.contains("Note 400"));
+        assert!(body.len() < memory.project_index.len());
     }
 
     #[test]
-    fn prompt_without_tools_keeps_generic_guidance_without_memory_tool_mentions() {
-        let memory = MemoryState::default();
-        let prompt = build_system_prompt(&PromptParts {
-            workspace: Path::new("/ws"),
-            skills: &[],
-            memory: &memory,
-            context_files: &[],
-            tools: &[],
-            model: "m",
-            mcp_servers: &[],
-            goal: None,
-            session_id: "s-test-0001",
+    fn user_query_wrapper_marks_user_and_steer_messages() {
+        let user = wrap_user_query("please fix the build", false);
+        assert_eq!(user, "<user_query kind=\"user\">\nplease fix the build\n</user_query>");
+        let steer = wrap_user_query("stop and look at main.rs", true);
+        assert_eq!(steer, "<user_query kind=\"steer\">\nstop and look at main.rs\n</user_query>");
+        assert_eq!(
+            unwrap_user_query(&user),
+            Some(("please fix the build", false))
+        );
+        assert_eq!(
+            unwrap_user_query(&steer),
+            Some(("stop and look at main.rs", true))
+        );
+        assert_eq!(unwrap_user_query("plain text"), None);
+    }
+
+    #[test]
+    fn user_turn_text_prepends_checkpoint_and_goal_before_the_query() {
+        let text = user_turn_text("do it", false, "## Checkpoint\nsnap-1", "## Session goal\n<goal>\nship\n</goal>");
+        assert!(text.starts_with("## Checkpoint\nsnap-1\n\n## Session goal"));
+        assert!(text.ends_with("<user_query kind=\"user\">\ndo it\n</user_query>"));
+        assert_eq!(
+            unwrap_user_query(&text),
+            Some(("do it", false))
+        );
+        let plain = user_turn_text("do it", true, "", "");
+        assert_eq!(plain, "<user_query kind=\"steer\">\ndo it\n</user_query>");
+    }
+
+    #[test]
+    fn blank_mode_has_no_system_prompt() {
+        let context = user_ctx("Reply in Chinese.");
+        let prompt = build_system_prompt_with_template(
+            &PromptParts {
+                user_instructions: &context,
+                tools: &["read", "bash"],
+                mode: ModePrompt {
+                    mode: WorkMode::Blank,
+                    role: Some("客户端开发"),
+                    ..ModePrompt::default()
+                },
+            },
+            "CUSTOM {{environment}}",
+        );
+        assert_eq!(prompt, "");
+    }
+
+    #[test]
+    fn collab_mode_renders_the_role_or_its_fallback() {
+        let with_role = build_system_prompt(&PromptParts {
+            user_instructions: &[],
+            tools: &["read", "bash"],
+            mode: ModePrompt {
+                role: Some("  游戏客户端开发，不负责美术与服务端  "),
+                ..ModePrompt::default()
+            },
+        });
+        assert!(with_role.contains("human-AI collaboration mode"));
+        assert!(with_role
+            .contains("## User role\n<user_role>\n游戏客户端开发，不负责美术与服务端\n</user_role>"));
+        assert!(with_role.contains("## Handoff notes"));
+        assert!(!with_role.contains("## Checkpoint"));
+        assert!(!with_role.contains("{{"));
+        let without_role = build_system_prompt(&PromptParts {
+            user_instructions: &[],
+            tools: &["read", "bash"],
             mode: ModePrompt::default(),
         });
-        assert!(!prompt.contains("Persistent memory"));
-        assert!(!prompt.contains("`edit`"));
-        assert!(prompt.contains("## Tools"));
-        assert!(prompt.contains("native tool calls"));
-        assert!(prompt.contains("(empty)"));
+        assert!(without_role.contains("## User role\nNot configured. Infer the user's role"));
+        assert!(!without_role.contains("<user_role>"));
+    }
+
+    #[test]
+    fn checkpoint_sections_remain_available_for_custom_templates() {
+        let snapshot = checkpoint_section(&CheckpointSection::Snapshot {
+            commit: "abc123".into(),
+            stat_command: "git diff --stat abc123".into(),
+            diff_command: "git diff abc123".into(),
+        });
+        assert!(snapshot.contains("- Snapshot: abc123"));
+        assert!(snapshot.contains("- Show changed files: git diff --stat abc123"));
+        assert!(snapshot.contains("- Show full diff: git diff abc123"));
+        assert!(snapshot.contains("回退本次运行"));
+        assert!(checkpoint_section(&CheckpointSection::Unavailable)
+            .contains("No snapshot is available for this run"));
+        assert!(checkpoint_section(&CheckpointSection::Pending)
+            .contains("A snapshot of the workspace is taken when the run starts"));
+    }
+
+    #[test]
+    fn ptc_mode_describes_memory_as_files_and_never_mentions_mcp() {
+        let memory = sample_memory();
+        let user_dir = Path::new("/home/.1z/memory");
+        let mut user_ctx_part = context_parts(
+            Path::new("/ws"),
+            &[],
+            &memory,
+            &[],
+            WorkMode::Ptc,
+            false,
+        );
+        user_ctx_part.user_memory_dir = Some(user_dir);
+        let body = build_session_context(&user_ctx_part);
+        assert!(body.contains("stored as Markdown files on disk"));
+        assert!(body.contains(&format!(
+            "- User memory directory: {}",
+            user_dir.to_string_lossy()
+        )));
+        assert!(body.contains(&format!(
+            "- Project memory directory: {}",
+            AppPaths::project_memory_dir(Path::new("/ws")).to_string_lossy()
+        )));
+        assert!(body.contains("- [Reply style](reply_style.md) — Prefer Chinese replies"));
+        assert!(!body.contains("## MCP"));
+        assert!(!body.contains("memory_read"));
+        assert!(!body.contains("A persistent memory system is available"));
+        let prompt = build_system_prompt(&PromptParts {
+            user_instructions: &[],
+            tools: &["bash"],
+            mode: ModePrompt {
+                mode: WorkMode::Ptc,
+                ..ModePrompt::default()
+            },
+        });
+        assert!(prompt.contains("working in programmatic tool mode"));
+        assert!(prompt.contains("You have exactly one tool: a shell"));
+        assert!(!prompt.contains("## User role"));
+        assert!(!prompt.contains("## Checkpoint"));
+        assert!(!prompt.contains("{{"));
+    }
+
+    #[test]
+    fn ptc_memory_index_truncation_points_at_the_shell() {
+        let memory = MemoryState {
+            project_index: (1..=400)
+                .map(|index| format!("- [Note {index}](note_{index}.md) — description number {index}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            ..Default::default()
+        };
+        let body = build_session_context(&context_parts(
+            Path::new("/ws"),
+            &[],
+            &memory,
+            &[],
+            WorkMode::Ptc,
+            false,
+        ));
+        assert!(body
+            .contains("(index truncated; list the memory directories above with the shell to browse)"));
+        assert!(!body.contains("memory_list"));
     }
 
     #[test]
@@ -590,230 +970,38 @@ mod tests {
     }
 
     #[test]
-    fn custom_template_fills_known_placeholders_from_markdown() {
-        let memory = MemoryState::default();
-        let tools = ["read", "edit"];
-        let mcp = ["fs".to_string()];
-        let template = "# Custom prompt\n\n{{environment}}\n\n{{memory}}\n\n{{mcp}}\n\n{{skills}}\n\n{{unknown}}\n";
+    fn custom_template_keeps_unknown_placeholders_and_drops_session_ones() {
+        let template = "# Custom prompt\n\n{{environment}}\n\n{{memory}}\n\n{{skills}}\n\n{{unknown}}\n";
         let prompt = build_system_prompt_with_template(
             &PromptParts {
-                workspace: Path::new("/ws"),
-                skills: &[],
-                memory: &memory,
-                context_files: &[],
-                tools: &tools,
-                model: "test-model",
-                mcp_servers: &mcp,
-                goal: None,
-                session_id: "",
+                user_instructions: &[],
+                tools: &["read", "edit"],
                 mode: ModePrompt::default(),
             },
             template,
         );
         assert!(prompt.starts_with("# Custom prompt\n\n"));
-        assert!(prompt.contains("## Environment"));
-        assert!(prompt.contains("Model: test-model"));
-        assert!(prompt.contains("<user_memory_index>"));
-        assert!(prompt.contains("## MCP"));
-        assert!(prompt.contains("fs"));
-        assert!(!prompt.contains("## Skills"));
         assert!(prompt.contains("{{unknown}}"));
+        assert!(!prompt.contains("{{environment}}"));
         assert!(!prompt.contains("{{memory}}"));
+        assert!(!prompt.contains("## Environment"));
+        assert!(!prompt.contains("## Memory"));
         assert!(!prompt.contains("\n\n\n"));
     }
 
     #[test]
-    fn session_goal_is_rendered_and_appended_for_templates_without_placeholder() {
-        let memory = MemoryState::default();
-        let with_placeholder = build_system_prompt(&PromptParts {
-            workspace: Path::new("/ws"),
-            skills: &[],
-            memory: &memory,
-            context_files: &[],
+    fn session_goal_section_is_rendered_for_the_user_turn() {
+        let goal = goal_section(Some("Ship /compact"));
+        assert!(goal.contains("## Session goal"));
+        assert!(goal.contains("<goal>\nShip /compact\n</goal>"));
+        assert!(goal_section(None).is_empty());
+        // The static system prompt never carries the session goal.
+        let prompt = build_system_prompt(&PromptParts {
+            user_instructions: &[],
             tools: &[],
-            model: "m",
-            mcp_servers: &[],
-            goal: Some("Ship /compact"),
-            session_id: "",
             mode: ModePrompt::default(),
         });
-        assert!(with_placeholder.contains("## Session goal"));
-        assert!(with_placeholder.contains("<goal>\nShip /compact\n</goal>"));
-        let without_placeholder = build_system_prompt_with_template(
-            &PromptParts {
-                workspace: Path::new("/ws"),
-                skills: &[],
-                memory: &memory,
-                context_files: &[],
-                tools: &[],
-                model: "m",
-                mcp_servers: &[],
-                goal: Some("Ship /compact"),
-                session_id: "",
-                mode: ModePrompt::default(),
-            },
-            "BASE PROMPT\n\n{{environment}}\n",
-        );
-        assert!(without_placeholder.starts_with("BASE PROMPT"));
-        assert!(without_placeholder.contains("## Session goal"));
-        assert!(without_placeholder.contains("Ship /compact"));
-        assert!(!without_placeholder.contains("{{goal}}"));
-    }
-
-    fn mode_prompt(mode: ModePrompt<'_>, tools: &[&str], mcp: &[String]) -> String {
-        let memory = MemoryState {
-            user_index: "- [Reply style](reply_style.md) — Prefer Chinese replies".into(),
-            ..Default::default()
-        };
-        build_system_prompt(&PromptParts {
-            workspace: Path::new("/ws"),
-            skills: &[],
-            memory: &memory,
-            context_files: &[],
-            tools,
-            model: "m",
-            mcp_servers: mcp,
-            goal: Some("Ship modes"),
-            session_id: "s-mode-0001",
-            mode,
-        })
-    }
-
-    #[test]
-    fn blank_mode_has_no_system_prompt() {
-        let mcp = ["fs".to_string()];
-        let prompt = mode_prompt(
-            ModePrompt {
-                mode: WorkMode::Blank,
-                role: Some("客户端开发"),
-                ..ModePrompt::default()
-            },
-            &["read", "bash"],
-            &mcp,
-        );
-        assert_eq!(prompt, "");
-        let memory = MemoryState::default();
-        let custom = build_system_prompt_with_template(
-            &PromptParts {
-                workspace: Path::new("/ws"),
-                skills: &[],
-                memory: &memory,
-                context_files: &[],
-                tools: &[],
-                model: "m",
-                mcp_servers: &[],
-                goal: Some("Ship modes"),
-                session_id: "",
-                mode: ModePrompt {
-                    mode: WorkMode::Blank,
-                    ..ModePrompt::default()
-                },
-            },
-            "CUSTOM {{environment}}",
-        );
-        assert_eq!(custom, "");
-    }
-
-    #[test]
-    fn collab_mode_renders_the_role_or_its_fallback() {
-        let with_role = mode_prompt(
-            ModePrompt {
-                role: Some("  游戏客户端开发，不负责美术与服务端  "),
-                ..ModePrompt::default()
-            },
-            &["read", "bash"],
-            &[],
-        );
-        assert!(with_role.contains("human-AI collaboration mode"));
-        assert!(with_role
-            .contains("## User role\n<user_role>\n游戏客户端开发，不负责美术与服务端\n</user_role>"));
-        assert!(with_role.contains("## Handoff notes"));
-        assert!(!with_role.contains("## Checkpoint"));
-        assert!(!with_role.contains("{{"));
-        let without_role = mode_prompt(ModePrompt::default(), &["read", "bash"], &[]);
-        assert!(without_role.contains("## User role\nNot configured. Infer the user's role"));
-        assert!(!without_role.contains("<user_role>"));
-    }
-
-    #[test]
-    fn checkpoint_sections_remain_available_for_custom_templates() {
-        let snapshot = checkpoint_section(&CheckpointSection::Snapshot {
-            commit: "abc123".into(),
-            stat_command: "git diff --stat abc123".into(),
-            diff_command: "git diff abc123".into(),
-        });
-        assert!(snapshot.contains("- Snapshot: abc123"));
-        assert!(snapshot.contains("- Show changed files: git diff --stat abc123"));
-        assert!(snapshot.contains("- Show full diff: git diff abc123"));
-        assert!(snapshot.contains("回退本次运行"));
-        assert!(checkpoint_section(&CheckpointSection::Unavailable)
-            .contains("No snapshot is available for this run"));
-        assert!(checkpoint_section(&CheckpointSection::Pending)
-            .contains("A snapshot of the workspace is taken when the run starts"));
-    }
-
-    #[test]
-    fn ptc_mode_describes_memory_as_files_and_never_mentions_mcp() {
-        let mcp = ["fs".to_string()];
-        let user_dir = Path::new("/home/.1z/memory");
-        let prompt = mode_prompt(
-            ModePrompt {
-                mode: WorkMode::Ptc,
-                user_memory_dir: Some(user_dir),
-                ..ModePrompt::default()
-            },
-            &["bash"],
-            &mcp,
-        );
-        assert!(prompt.contains("working in programmatic tool mode"));
-        assert!(prompt.contains("You have exactly one tool: a shell"));
-        assert!(prompt.contains("## Live progress and final reply"));
-        assert!(prompt.contains("between tool calls share key progress"));
-        assert!(prompt.contains("stored as Markdown files on disk"));
-        assert!(prompt.contains(&format!(
-            "- User memory directory: {}",
-            user_dir.to_string_lossy()
-        )));
-        assert!(prompt.contains(&format!(
-            "- Project memory directory: {}",
-            AppPaths::project_memory_dir(Path::new("/ws")).to_string_lossy()
-        )));
-        assert!(prompt.contains("- [Reply style](reply_style.md) — Prefer Chinese replies"));
-        assert!(!prompt.contains("## MCP"));
-        assert!(!prompt.contains("memory_read"));
-        assert!(!prompt.contains("A persistent memory system is available"));
-        assert!(!prompt.contains("## User role"));
-        assert!(!prompt.contains("## Checkpoint"));
-        assert!(!prompt.contains("{{"));
-    }
-
-    #[test]
-    fn ptc_memory_index_truncation_points_at_the_shell() {
-        let memory = MemoryState {
-            project_index: (1..=400)
-                .map(|index| format!("- [Note {index}](note_{index}.md) — description number {index}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            ..Default::default()
-        };
-        let prompt = build_system_prompt(&PromptParts {
-            workspace: Path::new("/ws"),
-            skills: &[],
-            memory: &memory,
-            context_files: &[],
-            tools: &["bash"],
-            model: "m",
-            mcp_servers: &[],
-            goal: None,
-            session_id: "s-mode-0002",
-            mode: ModePrompt {
-                mode: WorkMode::Ptc,
-                ..ModePrompt::default()
-            },
-        });
-        assert!(prompt
-            .contains("(index truncated; list the memory directories above with the shell to browse)"));
-        assert!(!prompt.contains("memory_list"));
+        assert!(!prompt.contains("## Session goal"));
     }
 
     #[test]

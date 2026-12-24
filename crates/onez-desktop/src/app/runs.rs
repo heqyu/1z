@@ -207,7 +207,7 @@ impl OnezApp {
         let Some(AgentMessage::User(user)) = session.messages.get(user_index) else {
             return;
         };
-        let prompt = display_user_text(&onez_core::session::user_message_text(user));
+        let prompt = display_user_text(&onez_core::session::user_message_display_text(user));
         let images: Vec<ImageContent> = onez_core::session::user_message_images(user)
             .into_iter()
             .cloned()
@@ -416,7 +416,7 @@ impl OnezApp {
         let Some(AgentMessage::User(user)) = session.messages.get(message_index) else {
             return;
         };
-        let text = display_user_text(&onez_core::session::user_message_text(user));
+        let text = display_user_text(&onez_core::session::user_message_display_text(user));
         let images: Vec<ImageContent> = onez_core::session::user_message_images(user)
             .into_iter()
             .cloned()

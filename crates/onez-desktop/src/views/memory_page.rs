@@ -472,7 +472,7 @@ impl OnezApp {
                         .muted();
                 });
             } else {
-                ui.text("指令文件只读。用户级是 ~/.1z/AGENTS.md，项目级是工作区根目录的 AGENTS.md。")
+                ui.text("指令文件只读。用户级是 ~/.agents/AGENTS.md，项目级是工作区根目录的 AGENTS.md。")
                     .text_size(11.5)
                     .muted();
             }

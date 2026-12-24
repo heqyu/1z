@@ -82,6 +82,23 @@ impl OnezApp {
         );
         let prompt_tokens = util::estimate_tokens(&prompt);
         let sections = split_prompt_sections(&prompt);
+        // The per-session context is built once at session start; show the persisted message when
+        // the open session has one, otherwise preview what a new session would get.
+        let session_context = self.session.as_ref().and_then(|session| {
+            session
+                .messages
+                .iter()
+                .find_map(onez_core::compact::session_context_text)
+        });
+        let session_context = Some(session_context.unwrap_or_else(|| {
+            onez_core::agent::build_session_context_for(
+                &self.paths,
+                &self.workspace,
+                session_id.as_deref().unwrap_or(""),
+                mode,
+                false,
+            )
+        }));
         let mut expanded_sections = self.prompt_sections_expanded.clone();
 
         let mut goto: Option<Page> = None;
@@ -380,7 +397,7 @@ impl OnezApp {
                 .text_size(13.0)
                 .font_medium();
             if context_files.is_empty() {
-                hint(ui, "未发现 AGENTS.md / CLAUDE.md。");
+                hint(ui, "未发现 AGENTS.md。");
             } else {
                 ui.column().w_fill().gap(4).children(|ui| {
                     for file in &context_files {
@@ -602,13 +619,61 @@ impl OnezApp {
             });
             hint(
                 ui,
-                "每次运行都会重新读取提示词模板、技能、记忆与项目指令；这里的组装结果与下一次运行一致。",
+                "模板与用户级指令在每次运行时重新读取；项目路径、git 基线、项目指令、记忆与技能固定在会话开始时生成的「会话上下文」里。",
             );
             hint(
                 ui,
-                "此处的系统提示词为完整组装结果（含基础提示词、技能、项目指令与 MCP）；上下文用量里的「基础提示词」只统计模板/环境/目标等基础部分。",
+                "上下文用量里的「基础提示词」只统计系统提示词与工具定义。",
             );
         });
+
+        // Session context card: the state fixed when the session started.
+        if let Some(context) = session_context.filter(|context| !context.trim().is_empty()) {
+            let context_tokens = util::estimate_tokens(&context);
+            ui.container(card_style(&t)).children(|ui| {
+                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                    ui.text("会话上下文").text_size(13.0).font_medium();
+                    ui.spacer();
+                    if inspector_link_button(ui, "复制全文") {
+                        ui.copy_text(&context);
+                        ui.toast("已复制会话上下文");
+                    }
+                });
+                ui.text(format!(
+                    "固定在会话开始时 · 约 {} tokens",
+                    util::format_token_count(context_tokens)
+                ))
+                .text_size(11.5)
+                .muted();
+                let sections = split_context_sections(&context);
+                ui.column().w_fill().gap(2).children(|ui| {
+                    for (title, body) in &sections {
+                        let key = format!("ctx:{title}");
+                        let open = expanded_sections.contains(&key);
+                        let clicked = prompt_section_row(ui, &t, title, None, open);
+                        if clicked {
+                            toggle_section = Some(key);
+                        }
+                        if open {
+                            ui.container(Style::column().w_fill().pl(20).pr(6).pb(6))
+                                .children(|ui| {
+                                    ui.text(body)
+                                        .mono()
+                                        .text_size(11.5)
+                                        .line_height(18.0)
+                                        .muted()
+                                        .selectable()
+                                        .w_fill();
+                                });
+                        }
+                    }
+                });
+                hint(
+                    ui,
+                    "会话上下文作为首条消息随对话保存，后续轮次复用同一份内容，不随磁盘上的文件变化。",
+                );
+            });
+        }
 
         if goto_mcp_settings {
             self.settings_section = SettingsSection::Mcp;
@@ -807,6 +872,39 @@ fn prompt_section_row(
         ui.set_cursor(CursorIcon::Pointer);
     }
     resp.clicked()
+}
+
+/// Splits the session context message into its `###` subsections for the Config tab.
+fn split_context_sections(context: &str) -> Vec<(String, String)> {
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut current: Option<String> = None;
+    let mut buffer = String::new();
+    for line in context.lines() {
+        let trimmed = line.trim();
+        let heading = trimmed
+            .strip_prefix("### ")
+            .or_else(|| trimmed.strip_prefix("## "));
+        if let Some(rest) = heading {
+            if let Some(title) = current.take() {
+                let body = buffer.trim().to_string();
+                if !body.is_empty() {
+                    sections.push((title, body));
+                }
+            }
+            buffer.clear();
+            current = Some(rest.trim().to_string());
+        } else {
+            buffer.push_str(line);
+            buffer.push('\n');
+        }
+    }
+    if let Some(title) = current {
+        let body = buffer.trim().to_string();
+        if !body.is_empty() {
+            sections.push((title, body));
+        }
+    }
+    sections
 }
 
 /// Splits the assembled system prompt into top-level sections for the Config tab.

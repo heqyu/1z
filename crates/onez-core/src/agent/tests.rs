@@ -74,12 +74,14 @@ fn assistant_text(message: &AgentMessage) -> String {
 
 fn user_text(message: &AgentMessage) -> String {
     match message {
-        AgentMessage::User(user) => match &user.content {
-            rpi_ai::types::UserContent::Text(text) => text.clone(),
-            _ => String::new(),
-        },
+        AgentMessage::User(user) => crate::session::user_message_display_text(user),
         _ => String::new(),
     }
+}
+
+/// The session context message persisted as the first entry of a new collab-mode session.
+fn is_context_message(message: &AgentMessage) -> bool {
+    crate::compact::is_session_context(message)
 }
 
 fn service_with(paths: &AppPaths, binding: RunBinding) -> (AgentService, Receiver<UiEvent>) {
@@ -165,9 +167,11 @@ fn runs_a_turn_and_reports_events() {
         .expect("RunFinished should be emitted");
     assert!(!aborted);
     assert!(error.is_none());
-    assert_eq!(messages.len(), 2);
-    assert_eq!(user_text(&messages[0]), "hi");
-    assert!(assistant_text(&messages[1]).contains("Hello from faux"));
+    // The session context message leads the transcript, followed by the user turn and reply.
+    assert_eq!(messages.len(), 3);
+    assert!(is_context_message(&messages[0]));
+    assert_eq!(user_text(&messages[1]), "hi");
+    assert!(assistant_text(&messages[2]).contains("Hello from faux"));
 
     // The run entry is removed once the run settles.
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -229,7 +233,7 @@ fn session_model_config_overrides_global_config_for_the_run() {
         })
         .unwrap();
     assert!(
-        assistant_text(&messages[1]).contains("SESSION MODEL REPLY"),
+        assistant_text(&messages[2]).contains("SESSION MODEL REPLY"),
         "the run should use the session's model choice"
     );
 
@@ -309,10 +313,10 @@ fn model_and_thinking_changes_apply_from_the_next_run() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(first_run_messages.len(), 4);
-    assert!(assistant_text(&first_run_messages[1]).contains("streaming words"));
+    assert_eq!(first_run_messages.len(), 5);
+    assert!(assistant_text(&first_run_messages[2]).contains("streaming words"));
     assert!(
-        assistant_text(&first_run_messages[3]).contains("FIRST MODEL STEER REPLY"),
+        assistant_text(&first_run_messages[4]).contains("FIRST MODEL STEER REPLY"),
         "in-flight steered messages stay on the running agent's model"
     );
 

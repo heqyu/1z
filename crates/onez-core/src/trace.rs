@@ -4,7 +4,7 @@
 use rpi_agent::message::AgentMessage;
 use rpi_ai::types::Content;
 
-use crate::session::{Session, SessionTrace, TraceEvent, user_message_text};
+use crate::session::{Session, SessionTrace, TraceEvent};
 use crate::util;
 
 /// Aggregated metrics for one conversation.
@@ -241,7 +241,9 @@ pub fn summarize_turns(session: &Session, now_ms: Option<i64>) -> Vec<TurnSummar
             };
             let prompt = match &session.messages[user_index] {
                 AgentMessage::User(user) => {
-                    crate::skills::display_user_text(&user_message_text(user))
+                    crate::skills::display_user_text(&crate::session::user_message_display_text(
+                        user,
+                    ))
                 }
                 _ => String::new(),
             };
