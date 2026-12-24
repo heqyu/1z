@@ -22,8 +22,8 @@ use onez_core::types::{
 };
 use onez_core::{AppPaths, SessionStore, UiEvent};
 use onez_desktop::app::{
-    AppEvent, Page, ProviderFormEdit, RightTab, OnezApp, RunUi, SessionStatus, SidebarMode,
-    ToolStatus, ToolUi,
+    AppEvent, McpProbeState, Page, ProviderFormEdit, RightTab, OnezApp, RunUi, SessionStatus,
+    SidebarMode, ToolStatus, ToolUi,
 };
 
 fn temp_root(tag: &str) -> PathBuf {
@@ -4258,6 +4258,8 @@ fn session_mcp_toggle_persists_overrides_including_globally_disabled() {
         .id
         .clone();
     click_inspector_tab(&mut harness, "配置");
+    // Let the background MCP probes settle so row heights stop changing under the pointer.
+    settle_mcp_probes(&mut harness);
     assert!(harness
         .all(Role::Button)
         .iter()
@@ -4290,6 +4292,7 @@ fn session_mcp_toggle_persists_overrides_including_globally_disabled() {
     assert_eq!(saved.mcp_overrides.get("fake"), Some(&true));
 
     // Enable a globally disabled server for this session.
+    settle_mcp_probes(&mut harness);
     harness.click(Role::Switch, "在本会话启用 global-off");
     harness.frame();
     assert_eq!(
@@ -5325,6 +5328,31 @@ fn click_inspector_tab(harness: &mut Harness<OnezApp>, label: &str) {
     harness.click_at(element.center());
     harness.frame();
     harness.frame();
+}
+
+/// Frames until every cached MCP probe has settled, so the Config panel rows stop changing
+/// height under the pointer while background probes report back.
+fn settle_mcp_probes(harness: &mut Harness<OnezApp>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut stable = 0;
+    while Instant::now() < deadline {
+        harness.frame();
+        let probing = harness.app.mcp_probes.values().any(|entry| {
+            matches!(
+                &entry.state,
+                McpProbeState::Probing | McpProbeState::Authorizing { .. }
+            )
+        });
+        if probing {
+            stable = 0;
+        } else {
+            stable += 1;
+            if stable >= 3 {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn clock_process_header(harness: &Harness<OnezApp>) -> cpui_test::Element {
