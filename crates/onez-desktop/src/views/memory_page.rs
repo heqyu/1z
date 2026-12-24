@@ -65,6 +65,7 @@ impl OnezApp {
         let mut reload = false;
         let mut toast: Option<String> = None;
         let mut open_path: Option<PathBuf> = None;
+        let mut link_target: Option<String> = None;
         let mut input_user = std::mem::take(&mut self.memory_input_user);
         let mut input_project = std::mem::take(&mut self.memory_input_project);
 
@@ -301,7 +302,9 @@ impl OnezApp {
                                                 .py(10),
                                         )
                                         .children(|ui| {
-                                            render_markdown(ui, content);
+                                            if let Some(target) = render_markdown(ui, content) {
+                                                link_target.get_or_insert(target);
+                                            }
                                         });
                                     } else {
                                         ui.text("尚未创建。创建后会自动注入系统提示词。")
@@ -336,8 +339,10 @@ impl OnezApp {
                                 .children(|ui| {
                                     if index.trim().is_empty() {
                                         ui.text("索引还是空的。").text_sm().muted();
-                                    } else {
-                                        render_markdown(ui, index.trim());
+                                    } else if let Some(target) =
+                                        render_markdown(ui, index.trim())
+                                    {
+                                        link_target.get_or_insert(target);
                                     }
                                 });
                             });
@@ -363,8 +368,8 @@ impl OnezApp {
                                 .children(|ui| {
                                     if file.body.trim().is_empty() {
                                         ui.text("这个主题还没有正文。").text_sm().muted();
-                                    } else {
-                                        render_markdown(ui, &file.body);
+                                    } else if let Some(target) = render_markdown(ui, &file.body) {
+                                        link_target.get_or_insert(target);
                                     }
                                 });
                                 ui.text(display_path(&file.path))
@@ -473,6 +478,9 @@ impl OnezApp {
             {
                 toast = Some(format!("无法打开：{err}"));
             }
+        }
+        if let Some(target) = link_target {
+            self.open_markdown_link(&target);
         }
         if let Some(message) = toast {
             self.pending_toast = Some(message);

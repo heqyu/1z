@@ -138,6 +138,7 @@ impl OnezApp {
         let preview: String = summary.split_whitespace().collect::<Vec<_>>().join(" ");
         let preview = util::truncate_chars(&preview, 150);
         let mut toggle = false;
+        let mut link_target: Option<String> = None;
         ui.container(
             Style::column()
                 .w_fill()
@@ -184,12 +185,15 @@ impl OnezApp {
                 if summary.is_empty() {
                     ui.text("（摘要为空）").text_sm().muted();
                 } else {
-                    render_markdown(ui, &summary);
+                    link_target = render_markdown(ui, &summary);
                 }
             } else if !preview.is_empty() {
                 ui.text(&preview).text_size(11.5).muted().line_clamp(2);
             }
         });
+        if let Some(target) = link_target {
+            self.open_markdown_link(&target);
+        }
         if toggle {
             if open {
                 self.expanded_items.remove(&key);

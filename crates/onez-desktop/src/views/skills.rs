@@ -36,6 +36,7 @@ impl OnezApp {
         let mut edit_skill: Option<Skill> = None;
         let mut delete_skill: Option<Skill> = None;
         let mut open_dir: Option<std::path::PathBuf> = None;
+        let mut link_target: Option<String> = None;
         let workspace_name = self.workspace_name();
         let skills = self.context.skills.skills.clone();
         let diagnostics = self.context.skills.diagnostics.clone();
@@ -288,7 +289,11 @@ impl OnezApp {
                                             .py(10),
                                     )
                                     .children(|ui| {
-                                        render_markdown(ui, &skill.content);
+                                        if let Some(target) =
+                                            render_markdown(ui, &skill.content)
+                                        {
+                                            link_target.get_or_insert(target);
+                                        }
                                     });
                                 }
                                 let path_text = match &skill.link_target {
@@ -363,6 +368,9 @@ impl OnezApp {
         }
         if let Some((name, enabled)) = toggle_skill {
             self.set_session_skill_enabled(&name, enabled);
+        }
+        if let Some(target) = link_target {
+            self.open_markdown_link(&target);
         }
     }
 

@@ -41,7 +41,7 @@ impl OnezApp {
                 ui,
                 &t,
                 "外部编辑器",
-                "用于打开文件与工作区目录；支持 {path} / {file} / {dir} 占位符，留空用系统默认程序",
+                "用于打开文件与工作区目录；支持 {path} / {file} / {dir} 占位符，点击 Markdown 链接时按 {path}:{line} 定位行号（也可写 {line} / {column} / {end_line} / {goto}）；留空用系统默认程序",
                 !self.config.editor_command.is_empty(),
                 |ui| {
                     let resp = ui

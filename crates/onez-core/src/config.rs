@@ -71,7 +71,8 @@ pub struct AppConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_height: Option<u32>,
     /// Command template for opening a file or workspace directory (`{path}`, `{file}`, `{dir}`
-    /// placeholders). Empty opens with the system default program.
+    /// placeholders, plus `{line}` / `{column}` / `{end_line}` / `{goto}` for opening a file at a
+    /// position). Empty opens with the system default program.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub editor_command: String,
     /// Command template for opening a generated diff (`{old}`, `{new}`, `{diff}` placeholders).

@@ -6240,3 +6240,139 @@ fn mcp_401_prompts_oauth_login_and_shows_tools_after_token_saved() {
     stop.store(true, Ordering::Relaxed);
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn clicking_a_markdown_link_opens_the_file_at_the_referenced_line() {
+    let (root, paths) = setup("md-links", false);
+    let workspace = root.join("project");
+    let store = SessionStore::from_paths(&paths);
+    let mut session = Session::new(&workspace);
+    session.title = "Links".into();
+    let mut answer = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 2);
+    answer.stop_reason = StopReason::Stop;
+    answer.content = vec![Content::text(
+        "See [README](README.md), [anchored](README.md#L3), [column](README.md:3:5), \
+         [range](README.md#L2-L4) and [missing](nope/missing.md).",
+    )];
+    session.messages.push(AgentMessage::User(UserMessage::new(
+        UserContent::Text("where is the readme".into()),
+        1,
+    )));
+    session.messages.push(AgentMessage::Assistant(Box::new(answer)));
+    store.save(&mut session).unwrap();
+
+    let mut app = OnezApp::new(paths.clone());
+    app.open_session(&session.id);
+    // The program is the goto token itself: it cannot exist, so the launch fails and the error
+    // toast names exactly what the editor was asked to open. Winc takes `path:line[:column]`
+    // as its positional argument, so this asserts the line really reaches the command line.
+    app.config.editor_command = "{goto}".into();
+    let mut harness = Harness::with(Setup::new().size(1280, 820), app);
+    harness.frame();
+    harness.frame();
+
+    let labels = |harness: &Harness<OnezApp>| -> Vec<String> {
+        harness
+            .all(Role::Label)
+            .into_iter()
+            .filter_map(|element| element.name().map(str::to_string))
+            .collect()
+    };
+    let clicked = |harness: &mut Harness<OnezApp>, link: &str, needle: &str| {
+        harness.click(Role::Link, link);
+        harness.frame();
+        let shown = labels(harness);
+        assert!(
+            shown.iter().any(|label| label.contains(needle)),
+            "clicking {link:?} should pass {needle:?} to the editor: {shown:?}"
+        );
+    };
+
+    let file = workspace.join("README.md").to_string_lossy().to_string();
+
+    // Markdown links are real links, so they can be clicked and focused.
+    clicked(&mut harness, "README", &file);
+    // A `#L3` anchor jumps to line 3.
+    clicked(&mut harness, "anchored", &format!("{file}:3"));
+    // `:3:5` jumps to line 3, column 5.
+    clicked(&mut harness, "column", &format!("{file}:3:5"));
+    // `#L2-L4` selects lines 2–4.
+    clicked(&mut harness, "range", &format!("{file}:2-4"));
+
+    // A link to a file that is not there reports it instead of launching the editor.
+    harness.click(Role::Link, "missing");
+    harness.frame();
+    assert!(
+        labels(&harness)
+            .iter()
+            .any(|label| label.contains("文件不存在")),
+        "clicking a missing file link should warn: {:?}",
+        labels(&harness)
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+/// A winc-named editor receives the `path:line` positional argument, not just the path.
+#[cfg(windows)]
+#[test]
+fn clicking_a_link_passes_the_line_to_a_winc_style_editor() {
+    let (root, paths) = setup("md-links-winc", false);
+    let workspace = root.join("project");
+    let store = SessionStore::from_paths(&paths);
+    let mut session = Session::new(&workspace);
+    session.title = "Links".into();
+    let mut answer = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 2);
+    answer.stop_reason = StopReason::Stop;
+    answer.content = vec![Content::text(
+        "See [anchored](README.md#L3), [column](README.md:3:5) and [range](README.md#L2-L4).",
+    )];
+    session.messages.push(AgentMessage::User(UserMessage::new(
+        UserContent::Text("where is the readme".into()),
+        1,
+    )));
+    session.messages.push(AgentMessage::Assistant(Box::new(answer)));
+    store.save(&mut session).unwrap();
+
+    // A stand-in whose name is `winc`, so it gets the Winc argument dialect, and which records
+    // the arguments it was started with.
+    let tool = root.join("winc.bat");
+    let record = root.join("args.txt");
+    fs::write(
+        &tool,
+        format!("@echo %* > \"{}\"\r\n", record.display()),
+    )
+    .unwrap();
+
+    let mut app = OnezApp::new(paths.clone());
+    app.open_session(&session.id);
+    app.config.editor_command = tool.to_string_lossy().to_string();
+    let mut harness = Harness::with(Setup::new().size(1280, 820), app);
+    harness.frame();
+    harness.frame();
+
+    let readme = workspace.join("README.md").display().to_string();
+    for (link, suffix) in [
+        ("anchored", ":3"),
+        ("column", ":3:5"),
+        ("range", ":2-4"),
+    ] {
+        let _ = fs::remove_file(&record);
+        harness.click(Role::Link, link);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut recorded = String::new();
+        while Instant::now() < deadline {
+            harness.frame();
+            if let Ok(text) = fs::read_to_string(&record) {
+                recorded = text.trim().to_string();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let expected = format!("{readme}{suffix}");
+        assert!(
+            recorded.trim_matches('"').ends_with(&expected),
+            "clicking {link:?} should start the editor with {expected:?}, got {recorded:?}"
+        );
+    }
+    let _ = fs::remove_dir_all(root);
+}

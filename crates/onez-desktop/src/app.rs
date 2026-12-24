@@ -3,6 +3,7 @@
 mod commands;
 mod events;
 mod images;
+mod links;
 mod models;
 mod modes;
 mod runs;

@@ -252,10 +252,14 @@ impl OnezApp {
                                                     .font(theme::CHAT_FONT);
                                             });
                                     } else {
+                                        let mut clicked_link = None;
                                         ui.container(Style::column().w_fill().pl(26).pr(8).py(2))
                                             .children(|ui| {
-                                                render_markdown(ui, &text.text);
+                                                clicked_link = render_markdown(ui, &text.text);
                                             });
+                                        if let Some(target) = clicked_link {
+                                            self.open_markdown_link(&target);
+                                        }
                                     }
                                 }
                                 Content::ToolCall(call) => {
@@ -281,7 +285,9 @@ impl OnezApp {
         if let Some((message, answer_message_index, _)) = answer_index.map(|i| entries[i]) {
             let text = answer_text(message);
             if !text.trim().is_empty() {
-                render_markdown(ui, &text);
+                if let Some(target) = render_markdown(ui, &text) {
+                    self.open_markdown_link(&target);
+                }
             }
             if message.stop_reason == StopReason::Error {
                 if let Some(err) = &message.error_message {
