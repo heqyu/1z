@@ -143,7 +143,7 @@ pub struct SubagentRuntime {
 - `read`（复用 `create_read_tool` + `OriginalImageProcessor`）
 - 平台 shell 工具（Windows 优先 `fastsh`，其次 `bash` / `powershell`；其他平台 `bash`）
 
-**绝不注册**：`write`、`edit`、`todo_write`、`memory_*`、`web_search`、任何 MCP 工具、`subagent` 自身。
+**绝不注册**：`write`、`edit`、`todo_write`、`memory_*`、任何 MCP 工具、`subagent` 自身。
 
 #### Shell 只读硬拦截（在子 `AgentBuilder::before_tool_call` 中实现）
 

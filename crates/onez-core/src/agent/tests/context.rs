@@ -13,7 +13,6 @@ fn active_tools_include_file_shell_and_memory() {
     assert!(names.contains(&"memory_write"));
     assert!(names.contains(&"memory_delete"));
     assert!(names.contains(&"memory_list"));
-    assert!(!names.contains(&"web_search"));
     #[cfg(windows)]
     {
         if crate::tools::fastsh_available() {

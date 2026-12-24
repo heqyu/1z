@@ -172,8 +172,6 @@ pub(super) fn build_tools(
     }
     #[cfg(not(windows))]
     tools.push(create_bash_tool(&ctx, None));
-    // web_search stays implemented in tools.rs, but is not registered until a reliable
-    // search backend is available. The default Bing RSS path currently returns unrelated hits.
     let notify_todos = notify.clone();
     let todo_session_id = session_id.to_string();
     tools.push(Arc::new(crate::tools::TodoWriteTool::new(move |todos| {

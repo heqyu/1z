@@ -1129,7 +1129,6 @@ fn tool_step_text(tool_name: &str, args: &serde_json::Value) -> String {
     let detail = match tool_name {
         "read" => args.get("path").and_then(|value| value.as_str()),
         "fastsh" | "bash" | "powershell" => args.get("command").and_then(|value| value.as_str()),
-        "web_search" => args.get("query").and_then(|value| value.as_str()),
         _ => None,
     }
     .map(str::to_string)
@@ -1208,10 +1207,7 @@ fn check_child_tool_call(
             false,
         ));
     }
-    if !matches!(
-        tool_name,
-        "read" | "web_search" | "fastsh" | "bash" | "powershell"
-    ) {
+    if !matches!(tool_name, "read" | "fastsh" | "bash" | "powershell") {
         return Some(blocked_call(
             &format!("只读子智能体不允许调用工具 {tool_name}"),
             false,

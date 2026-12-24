@@ -251,7 +251,6 @@ fn subagent_tools_are_read_only_and_cannot_recurse() {
     let tools = seen_tools.lock().unwrap().first().cloned().unwrap();
     assert!(tools.contains(&"read".to_string()));
     assert!(tools.contains(&shell_tool));
-    assert!(!tools.contains(&"web_search".to_string()));
     for forbidden in [
         "write",
         "edit",
@@ -280,7 +279,7 @@ fn subagent_tools_are_read_only_and_cannot_recurse() {
 }
 
 #[test]
-fn subagent_review_has_no_web_search() {
+fn subagent_review_only_gets_read_only_tools() {
     let (paths, workspace) = temp_workspace("subagent-review-tools");
     let seen_tools = Arc::new(Mutex::new(Vec::<String>::new()));
     let child_step = {
@@ -312,7 +311,6 @@ fn subagent_review_has_no_web_search() {
     let _ = run_messages(&events);
     let tools = seen_tools.lock().unwrap().clone();
     assert!(tools.contains(&"read".to_string()));
-    assert!(!tools.contains(&"web_search".to_string()));
     assert!(!tools.contains(&"write".to_string()));
     assert!(!tools.contains(&"subagent".to_string()));
     let messages = run_messages(&events);
