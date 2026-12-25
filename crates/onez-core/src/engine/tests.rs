@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use rpi_ai::event_stream::create_assistant_message_event_stream;
-use rpi_ai::provider::{CacheRetention, SimpleStreamOptions};
-use rpi_ai::types::{
+use crate::llm::event_stream::create_assistant_message_event_stream;
+use crate::llm::provider::{CacheRetention, SimpleStreamOptions};
+use crate::llm::types::{
     Api, AssistantMessage, AssistantMessageEvent, Content, DoneReason, ErrorReason, StopReason,
     ThinkingLevel, Tool, ToolCall, ToolCallType, Usage, UserContent, UserMessage,
 };
@@ -26,8 +26,8 @@ use super::types::{
     ToolResultPartial,
 };
 
-fn mock_model() -> rpi_ai::Model {
-    rpi_ai::Model::new(
+fn mock_model() -> crate::llm::Model {
+    crate::llm::Model::new(
         "mock",
         "mock",
         Api::OpenaiCompletions,
@@ -57,9 +57,6 @@ fn tool_call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
         id: id.into(),
         name: name.into(),
         arguments,
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     }
 }
 
@@ -201,14 +198,13 @@ fn schema(name: &str) -> Tool {
     Tool {
         name: name.into(),
         description: name.into(),
-        parameters: rpi_ai::types::Schema::new(serde_json::json!({
+        parameters: crate::llm::types::Schema::new(serde_json::json!({
             "type": "object",
             "properties": {
                 "value": { "type": "string" }
             },
             "additionalProperties": true
         })),
-        constrained_sampling: None,
     }
 }
 
@@ -964,7 +960,7 @@ async fn structured_errors_keep_details_and_usage_and_panics_stay_paired() {
     ));
 }
 
-fn faces(result: &rpi_ai::types::ToolResultMessage) -> Option<String> {
+fn faces(result: &crate::llm::types::ToolResultMessage) -> Option<String> {
     result.content.iter().find_map(|block| match block {
         Content::Text(text) => Some(text.text.clone()),
         _ => None,

@@ -10,7 +10,7 @@ use crate::mode::ModeState;
 use crate::paths::AppPaths;
 use crate::prompt::{checkpoint_section, goal_section, CheckpointSection};
 use crate::engine::{AgentBuilder, AgentError, AgentMessage};
-use rpi_ai::types::{StopReason, UserMessage};
+use crate::llm::types::{StopReason, UserMessage};
 use std::sync::Arc;
 
 /// Prompt sent automatically when a model stream stalls (SSE idle timeout) so the agent resumes
@@ -30,7 +30,7 @@ pub(super) const PROVIDER_MAX_RETRY_DELAY: std::time::Duration =
 /// interrupted mid-stream (`interrupted sse body`), so auto-continue recovery can resume.
 pub(super) fn is_stream_stall_error(error: &str) -> bool {
     error.to_ascii_lowercase().contains("stream idle timeout")
-        || rpi_ai::AiError::sse_body_retryability(error) == Some(true)
+        || crate::llm::AiError::sse_body_retryability(error) == Some(true)
 }
 
 fn publish_mode_state(
@@ -300,7 +300,7 @@ pub(super) async fn run_loop(
         // selected model's context-window budget. The LLM-boundary converter re-fits the request
         // before every model call, so mid-turn tool loops and steering stay inside the budget
         // too; the initial trim below only seeds the agent with what fits right now.
-        let replay_thinking = rpi_ai::model::prior_reasoning_is_replayed(&resolved.model);
+        let replay_thinking = crate::llm::model::prior_reasoning_is_replayed(&resolved.model);
         let overhead = if budget > 0 {
             estimate_static_overhead_tokens_with(&paths, &workspace, &model_label, &prompt_options)
         } else {

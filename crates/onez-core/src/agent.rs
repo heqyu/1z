@@ -29,7 +29,7 @@ use crate::engine::{Agent, AgentEvent, AgentMessage};
 use crate::mode::{ModeState, WorkMode};
 use crate::paths::AppPaths;
 use queue::QueueState;
-use rpi_ai::types::ImageContent;
+use crate::llm::types::ImageContent;
 use runner::run_loop;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -185,9 +185,9 @@ pub type Resolver = Arc<dyn Fn(&AppConfig) -> Result<RunBinding, String> + Send 
 /// The provider, model and thinking level a run executes against.
 #[derive(Clone)]
 pub struct RunBinding {
-    pub provider: Arc<dyn rpi_ai::Provider>,
-    pub model: rpi_ai::Model,
-    pub thinking_level: rpi_ai::ThinkingLevel,
+    pub provider: Arc<dyn crate::llm::Provider>,
+    pub model: crate::llm::Model,
+    pub thinking_level: crate::llm::ThinkingLevel,
 }
 
 impl RunBinding {
@@ -391,7 +391,7 @@ impl AgentService {
                     &active_mcp,
                     request.goal.as_deref(),
                 );
-                let replay_thinking = rpi_ai::model::prior_reasoning_is_replayed(&binding.model);
+                let replay_thinking = crate::llm::model::prior_reasoning_is_replayed(&binding.model);
                 let model_key = format!("{}/{}", binding.model.provider, binding.model.id);
                 let window = request
                     .config

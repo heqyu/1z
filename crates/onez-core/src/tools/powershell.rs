@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use rpi_ai::types::{Schema, Tool};
+use crate::llm::types::{Schema, Tool};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
@@ -72,7 +72,6 @@ pub fn create_powershell_tool(env: Arc<WorkspaceEnv>) -> Arc<dyn AgentTool> {
             "required": ["command"],
             "additionalProperties": false
         })),
-        constrained_sampling: None,
     };
     Arc::new(PowerShellTool { schema, env })
 }

@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
-use rpi_ai::types::{AssistantMessage, ToolResultMessage};
+use crate::llm::types::{AssistantMessage, ToolResultMessage};
 
 use super::message::AgentMessage;
 use super::types::AgentToolResult;

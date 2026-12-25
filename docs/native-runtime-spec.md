@@ -1,6 +1,6 @@
 # 1z 原生底层运行时设计与分阶段实施规范（Spec）
 
-> 状态：Phase 1 与 Phase 2 已落地，Phase 3 实施规范已就绪
+> 状态：Phase 1、Phase 2 与 Phase 3 已落地
 >
 > 目标工作树：`E:\aigc\1z-native-runtime`（分支 `feat/native-runtime`）
 >

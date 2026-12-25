@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rpi_ai::types::{ImageContent, ImageContentType, Schema, Tool};
+use crate::llm::types::{ImageContent, ImageContentType, Schema, Tool};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
@@ -90,7 +90,6 @@ pub fn create_read_tool(env: Arc<WorkspaceEnv>, options: Option<ReadToolOptions>
             "required": ["path"],
             "additionalProperties": false
         })),
-        constrained_sampling: None,
     };
     Arc::new(ReadTool {
         schema,

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use cpui::{Key, Shortcut};
 use cpui_test::{Harness, Role, Setup};
-use rpi_ai::providers::faux::{FauxProvider, FauxScript};
-use rpi_ai::ThinkingLevel;
+use onez_core::llm::providers::faux::{FauxProvider, FauxScript};
+use onez_core::llm::ThinkingLevel;
 use onez_core::agent::RunBinding;
 use onez_core::config::{AppConfig, PresetLevel, ProviderForm, ProviderModelForm, TaskPreset};
 use onez_core::session::Session;
@@ -1547,9 +1547,6 @@ fn expanded_process_keeps_thinking_and_tools_folded_until_clicked() {
             id: "call_read".into(),
             name: "read".into(),
             arguments: serde_json::json!({"path": "README.md"}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
     ];
     let png = onez_core::image::decode_base64(
@@ -1564,7 +1561,6 @@ fn expanded_process_keeps_thinking_and_tools_folded_until_clicked() {
         content: vec![Content::text("hello from readme"), Content::Image(tool_image)],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: 3_000,
     };
@@ -1743,12 +1739,12 @@ fn show_process_option_expands_while_running_and_collapses_when_done() {
     let (root, paths) = setup("show-process", false);
     let script = FauxScript::new().with_tokens_per_second(30.0);
     script.set_responses(vec![
-        rpi_ai::providers::faux::FauxStep::message(
-            rpi_ai::providers::faux::faux_assistant_message(
+        onez_core::llm::providers::faux::FauxStep::message(
+            onez_core::llm::providers::faux::faux_assistant_message(
                 vec![
-                    rpi_ai::providers::faux::FauxBlock::thinking("先读取 README 再总结回答 ".repeat(10)),
-                    rpi_ai::providers::faux::FauxBlock::text("我先看一下 README。"),
-                    rpi_ai::providers::faux::FauxBlock::tool_call(
+                    onez_core::llm::providers::faux::FauxBlock::thinking("先读取 README 再总结回答 ".repeat(10)),
+                    onez_core::llm::providers::faux::FauxBlock::text("我先看一下 README。"),
+                    onez_core::llm::providers::faux::FauxBlock::tool_call(
                         "read",
                         serde_json::json!({"path": "README.md"}),
                     ),
@@ -1756,7 +1752,7 @@ fn show_process_option_expands_while_running_and_collapses_when_done() {
                 StopReason::ToolUse,
             ),
         ),
-        rpi_ai::providers::faux::FauxStep::text("FINAL ANSWER"),
+        onez_core::llm::providers::faux::FauxStep::text("FINAL ANSWER"),
     ]);
     let mut harness = Harness::with(
         Setup::new().size(1280, 820),
@@ -1828,18 +1824,12 @@ fn expanded_process_marks_parallel_tool_batches() {
             id: "call_a".into(),
             name: "read".into(),
             arguments: serde_json::json!({"path": "README.md"}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
         Content::ToolCall(ToolCall {
             kind: ToolCallType,
             id: "call_b".into(),
             name: "read".into(),
             arguments: serde_json::json!({"path": "README.md"}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
     ];
     let result = |id: &str, ts: i64| ToolResultMessage {
@@ -1849,7 +1839,6 @@ fn expanded_process_marks_parallel_tool_batches() {
         content: vec![Content::text("hello from readme")],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: ts,
     };
@@ -1893,9 +1882,6 @@ fn collapsed_running_turn_shows_current_activity_line() {
         id: "call_read".into(),
         name: "read".into(),
         arguments: serde_json::json!({"path": "README.md"}),
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })];
     session.messages = vec![
         AgentMessage::User(UserMessage::new(
@@ -1910,7 +1896,6 @@ fn collapsed_running_turn_shows_current_activity_line() {
             content: vec![Content::text("readme body")],
             details: None,
             usage: None,
-            added_tool_names: Vec::new(),
             is_error: false,
             timestamp: 1_500,
         })),
@@ -1983,9 +1968,6 @@ fn collapsed_running_turn_shows_current_activity_line() {
             "command": "cargo test --workspace --all-targets",
             "description": "Run the full test suite"
         }),
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })];
     {
         let run = harness.app.runs.get_mut(&session.id).unwrap();
@@ -2447,9 +2429,6 @@ fn inspector_changes_show_line_summary_and_open_diff() {
                 "path": "src/new.rs",
                 "content": after_write
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
         Content::ToolCall(ToolCall {
             kind: ToolCallType,
@@ -2459,9 +2438,6 @@ fn inspector_changes_show_line_summary_and_open_diff() {
                 "path": "src/app.rs",
                 "edits": [{"oldText": "old value", "newText": "new value"}, {"oldText": "second old", "newText": "second new"}]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
         Content::ToolCall(ToolCall {
             kind: ToolCallType,
@@ -2471,9 +2447,6 @@ fn inspector_changes_show_line_summary_and_open_diff() {
                 "path": "src/legacy.rs",
                 "edits": [{"oldText": "old line", "newText": "new line"}]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
         Content::ToolCall(ToolCall {
             kind: ToolCallType,
@@ -2483,9 +2456,6 @@ fn inspector_changes_show_line_summary_and_open_diff() {
                 "path": "src/broken.rs",
                 "edits": [{"oldText": "missing snippet", "newText": "replacement"}]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
     ];
     let tool_result = |id: &str, name: &str, text: &str, is_error: bool| ToolResultMessage {
@@ -2495,7 +2465,6 @@ fn inspector_changes_show_line_summary_and_open_diff() {
         content: vec![Content::text(text)],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error,
         timestamp: 2_000,
     };
@@ -2868,9 +2837,6 @@ fn inspector_changes_fit_at_minimum_width() {
             "path": long_path,
             "edits": [{"oldText": "line two", "newText": "line changed\nline four"}]
         }),
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })];
     let mut result = ToolResultMessage {
         role: ToolResultRole,
@@ -2879,7 +2845,6 @@ fn inspector_changes_fit_at_minimum_width() {
         content: vec![Content::text("Edited file")],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: 2_000,
     };
@@ -2963,9 +2928,6 @@ fn inspector_follows_window_shrink_with_long_conversation_content() {
             "path": long_path,
             "edits": [{"oldText": "a", "newText": "b"}]
         }),
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })];
     let result = ToolResultMessage {
         role: ToolResultRole,
@@ -2974,7 +2936,6 @@ fn inspector_follows_window_shrink_with_long_conversation_content() {
         content: vec![Content::text("Edited file")],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: 2_000,
     };
@@ -3059,9 +3020,6 @@ fn inspector_changes_separate_turns_and_overall() {
         id: "call_t1".into(),
         name: "write".into(),
         arguments: serde_json::json!({"path": shared, "content": turn1_new}),
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })];
     let mut turn2 = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 3_000);
     turn2.stop_reason = StopReason::ToolUse;
@@ -3073,9 +3031,6 @@ fn inspector_changes_separate_turns_and_overall() {
             "path": shared,
             "edits": [{"oldText": "two", "newText": "three\nfour"}]
         }),
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })];
     let result = |id: &str, name: &str, text: &str, ts: i64| ToolResultMessage {
         role: ToolResultRole,
@@ -3084,7 +3039,6 @@ fn inspector_changes_separate_turns_and_overall() {
         content: vec![Content::text(text)],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: ts,
     };
@@ -3294,9 +3248,6 @@ fn changes_list_scrolls_under_fixed_preview_with_sticky_turns() {
                     "path": name,
                     "edits": [{"oldText": "old", "newText": "new"}]
                 }),
-                thought_signature: None,
-                namespace: None,
-                recorded: None,
             }));
             results.push(AgentMessage::ToolResult(Box::new(ToolResultMessage {
                 role: ToolResultRole,
@@ -3305,7 +3256,6 @@ fn changes_list_scrolls_under_fixed_preview_with_sticky_turns() {
                 content: vec![Content::text("Edited file")],
                 details: None,
                 usage: None,
-                added_tool_names: Vec::new(),
                 is_error: false,
                 timestamp: timestamp + 50,
             })));
@@ -3385,9 +3335,6 @@ fn trace_tab_orders_newest_first_and_opens_only_latest_turn() {
             id: id.into(),
             name: "read".into(),
             arguments: serde_json::json!({"path": path}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         })];
         AgentMessage::Assistant(Box::new(assistant))
     };
@@ -3399,7 +3346,6 @@ fn trace_tab_orders_newest_first_and_opens_only_latest_turn() {
             content: vec![Content::text("ok")],
             details: None,
             usage: None,
-            added_tool_names: Vec::new(),
             is_error: false,
             timestamp,
         }))
@@ -3485,9 +3431,6 @@ fn changes_rollback_only_applies_to_the_latest_turn() {
                 "path": path,
                 "edits": [{"oldText": old, "newText": new}]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         })];
         assistant
     };
@@ -3498,7 +3441,6 @@ fn changes_rollback_only_applies_to_the_latest_turn() {
         content: vec![Content::text("Edited file")],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: 2_000,
     };
@@ -3664,9 +3606,6 @@ fn trace_tab_summarizes_recorded_metrics() {
             id: "call-trace".into(),
             name: "read".into(),
             arguments: serde_json::json!({"path": "README.md"}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
     ];
     assistant.usage.input = 1_024;
@@ -3679,7 +3618,6 @@ fn trace_tab_summarizes_recorded_metrics() {
         content: vec![Content::text("failed")],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: true,
         timestamp: created + 2_000,
     };
@@ -3817,9 +3755,6 @@ fn changes_tab_hides_tool_process_artifacts_and_can_reveal_them() {
                 "path": "tmp_probe.py",
                 "content": "print('probe')\n"
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
         Content::ToolCall(ToolCall {
             kind: ToolCallType,
@@ -3829,18 +3764,12 @@ fn changes_tab_hides_tool_process_artifacts_and_can_reveal_them() {
                 "path": "src/real.py",
                 "edits": [{"oldText": "value = 1", "newText": "value = 2"}]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
         Content::ToolCall(ToolCall {
             kind: ToolCallType,
             id: "call_bash".into(),
             name: "bash".into(),
             arguments: serde_json::json!({"command": "python tmp_probe.py"}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
     ];
     let result = |id: &str, name: &str, text: &str| ToolResultMessage {
@@ -3850,7 +3779,6 @@ fn changes_tab_hides_tool_process_artifacts_and_can_reveal_them() {
         content: vec![Content::text(text)],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: 2_000,
     };
@@ -3936,9 +3864,6 @@ fn interrupted_session_is_repaired_and_shows_a_notice() {
             id: "call-dangling".into(),
             name: "read".into(),
             arguments: serde_json::json!({"path": "README.md"}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
     ];
     session.messages = vec![
@@ -5071,9 +4996,6 @@ fn changes_inline_preview_accepts_and_rolls_back_files() {
             "path": "src/demo.rs",
             "edits": [{"oldText": "old line", "newText": "new line"}]
         }),
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })];
     let result = ToolResultMessage {
         role: ToolResultRole,
@@ -5082,7 +5004,6 @@ fn changes_inline_preview_accepts_and_rolls_back_files() {
         content: vec![Content::text("Edited file")],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: 2_000,
     };
@@ -5260,7 +5181,7 @@ fn overview_shows_live_todo_progress_and_toggles_long_lists() {
 
 #[test]
 fn todo_write_live_run_updates_overview_panel() {
-    use rpi_ai::providers::faux::{faux_assistant_message, FauxStep};
+    use onez_core::llm::providers::faux::{faux_assistant_message, FauxStep};
 
     let (root, paths) = setup("live-todo-run", false);
     let mut call_msg = AssistantMessage::empty(Api::OpenaiCompletions, "faux", "faux-model", 1);
@@ -5276,9 +5197,6 @@ fn todo_write_live_run_updates_overview_panel() {
                 { "id": "3", "content": "运行验证", "status": "pending" }
             ]
         }),
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })];
     let script = FauxScript::new();
     script.set_responses(vec![
@@ -5537,7 +5455,6 @@ fn diff_window_persists_across_session_switches() {
         content: vec![Content::text("Edited file")],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: 2_100,
     };
@@ -5860,18 +5777,12 @@ fn overview_merges_usage_stats_and_shows_live_output_rate() {
             id: "c1".into(),
             name: "bash".into(),
             arguments: serde_json::json!({"command": "echo ok"}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
         Content::ToolCall(ToolCall {
             kind: ToolCallType,
             id: "c2".into(),
             name: "bash".into(),
             arguments: serde_json::json!({"command": "false"}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
     ];
     reply.usage.input = 2_048;
@@ -5883,7 +5794,6 @@ fn overview_merges_usage_stats_and_shows_live_output_rate() {
         content: vec![Content::text("ok")],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: created + 2_500,
     };
@@ -5894,7 +5804,6 @@ fn overview_merges_usage_stats_and_shows_live_output_rate() {
         content: vec![Content::text("failed")],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: true,
         timestamp: created + 3_000,
     };
@@ -6390,8 +6299,8 @@ fn clicking_a_link_passes_the_line_to_a_winc_style_editor() {
 
 #[test]
 fn ask_user_question_card_submits_choices_and_custom_text_end_to_end() {
-    use rpi_ai::providers::faux::FauxStep;
-    use rpi_ai::types::ToolCallType;
+    use onez_core::llm::providers::faux::FauxStep;
+    use onez_core::llm::types::ToolCallType;
 
     let (root, paths) = setup("ask-user-submit", false);
     let mut call_msg = AssistantMessage::empty(Api::OpenaiCompletions, "faux", "faux-model", 1);
@@ -6422,14 +6331,11 @@ fn ask_user_question_card_submits_choices_and_custom_text_end_to_end() {
                 }
             ]
         }),
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })];
     let script = FauxScript::new();
     script.set_responses(vec![
         FauxStep::Message(call_msg),
-        FauxStep::Message(rpi_ai::providers::faux::faux_assistant_message(
+        FauxStep::Message(onez_core::llm::providers::faux::faux_assistant_message(
             "ANSWERED OK",
             StopReason::Stop,
         )),
@@ -6497,8 +6403,8 @@ fn ask_user_question_card_submits_choices_and_custom_text_end_to_end() {
 
 #[test]
 fn ask_user_question_card_supports_custom_text_and_skip() {
-    use rpi_ai::providers::faux::FauxStep;
-    use rpi_ai::types::ToolCallType;
+    use onez_core::llm::providers::faux::FauxStep;
+    use onez_core::llm::types::ToolCallType;
 
     let (root, paths) = setup("ask-user-custom-skip", false);
     let make_call = |id: &str, header: &str, question: &str| {
@@ -6518,21 +6424,18 @@ fn ask_user_question_card_supports_custom_text_and_skip() {
                     ]
                 }]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         })];
         FauxStep::Message(msg)
     };
     let script = FauxScript::new();
     script.set_responses(vec![
         make_call("ask-ui-custom", "风格", "想要什么风格？"),
-        FauxStep::Message(rpi_ai::providers::faux::faux_assistant_message(
+        FauxStep::Message(onez_core::llm::providers::faux::faux_assistant_message(
             "CUSTOM RECEIVED",
             StopReason::Stop,
         )),
         make_call("ask-ui-skip", "跳过", "跳过测试？"),
-        FauxStep::Message(rpi_ai::providers::faux::faux_assistant_message(
+        FauxStep::Message(onez_core::llm::providers::faux::faux_assistant_message(
             "SKIP RECEIVED",
             StopReason::Stop,
         )),
@@ -6601,8 +6504,8 @@ fn ask_user_question_card_supports_custom_text_and_skip() {
 
 #[test]
 fn ask_user_question_card_dismisses_when_run_is_aborted() {
-    use rpi_ai::providers::faux::FauxStep;
-    use rpi_ai::types::ToolCallType;
+    use onez_core::llm::providers::faux::FauxStep;
+    use onez_core::llm::types::ToolCallType;
 
     let (root, paths) = setup("ask-user-esc-abort", false);
     let mut call_msg = AssistantMessage::empty(Api::OpenaiCompletions, "faux", "faux-model", 1);
@@ -6621,9 +6524,6 @@ fn ask_user_question_card_dismisses_when_run_is_aborted() {
                 ]
             }]
         }),
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })];
     let script = FauxScript::new();
     script.set_responses(vec![FauxStep::Message(call_msg)]);

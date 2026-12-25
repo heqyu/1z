@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rpi_ai::types::Tool;
+use crate::llm::types::Tool;
 use tokio_util::sync::CancellationToken;
 
 use super::error::AgentError;

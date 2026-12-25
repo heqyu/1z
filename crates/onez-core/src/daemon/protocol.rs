@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::engine::{AgentEvent, AgentMessage, AgentToolResult, TextContentOrImage};
-use rpi_ai::types::{AssistantMessage, ImageContent};
+use crate::llm::types::{AssistantMessage, ImageContent};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::UiEvent;
@@ -717,7 +717,7 @@ impl UiEventWire {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rpi_ai::types::{Api, AssistantMessage, StopReason, UserContent, UserMessage};
+    use crate::llm::types::{Api, AssistantMessage, StopReason, UserContent, UserMessage};
 
     #[test]
     fn wire_event_round_trip_keeps_frontend_fields() {
@@ -750,7 +750,7 @@ mod tests {
 
         let mut assistant = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", 9);
         assistant.stop_reason = StopReason::Stop;
-        assistant.content = vec![rpi_ai::types::Content::text("streamed")];
+        assistant.content = vec![crate::llm::types::Content::text("streamed")];
         let wire = UiEventWire::from_ui(&UiEvent::Agent {
             session_id: "s2".into(),
             event: AgentEvent::MessageUpdate {

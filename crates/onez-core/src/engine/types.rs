@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use rpi_ai::types::{AssistantMessage, ImageContent, TextContent, ToolCall, Usage};
-use rpi_ai::{ThinkingLevel, ToolResultMessage};
+use crate::llm::types::{AssistantMessage, ImageContent, TextContent, ToolCall, Usage};
+use crate::llm::{ThinkingLevel, ToolResultMessage};
 
 use super::message::AgentMessage;
 use super::tool::AgentTool;
@@ -40,7 +40,7 @@ pub enum TextContentOrImage {
 impl TextContentOrImage {
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text(TextContent {
-            kind: rpi_ai::types::TextContentType,
+            kind: crate::llm::types::TextContentType,
             text: text.into(),
             text_signature: None,
         })
@@ -74,12 +74,12 @@ impl AgentToolResult {
         Self::text(message)
     }
 
-    pub fn into_content(self) -> Vec<rpi_ai::types::Content> {
+    pub fn into_content(self) -> Vec<crate::llm::types::Content> {
         self.content
             .into_iter()
             .map(|item| match item {
-                TextContentOrImage::Text(text) => rpi_ai::types::Content::Text(text),
-                TextContentOrImage::Image(image) => rpi_ai::types::Content::Image(image),
+                TextContentOrImage::Text(text) => crate::llm::types::Content::Text(text),
+                TextContentOrImage::Image(image) => crate::llm::types::Content::Image(image),
             })
             .collect()
     }
@@ -172,7 +172,7 @@ impl AgentContext {
 #[derive(Clone)]
 pub struct AgentState {
     pub system_prompt: String,
-    pub model: rpi_ai::Model,
+    pub model: crate::llm::Model,
     pub thinking_level: ThinkingLevel,
     pub tools: Vec<Arc<dyn AgentTool>>,
     pub messages: Vec<AgentMessage>,
@@ -224,11 +224,11 @@ impl Default for AgentState {
 }
 
 /// Placeholder model used when none is configured.
-pub(crate) fn default_model() -> rpi_ai::Model {
-    rpi_ai::Model::new(
+pub(crate) fn default_model() -> crate::llm::Model {
+    crate::llm::Model::new(
         "unknown",
         "unknown",
-        rpi_ai::types::Api::Other("unknown".into()),
+        crate::llm::types::Api::Other("unknown".into()),
         "unknown",
         "",
     )
@@ -241,13 +241,12 @@ pub(crate) fn tool_result_message(
     is_error: bool,
 ) -> ToolResultMessage {
     ToolResultMessage {
-        role: rpi_ai::types::ToolResultRole,
+        role: crate::llm::types::ToolResultRole,
         tool_call_id: tool_call.id.clone(),
         tool_name: tool_call.name.clone(),
         content: result.clone().into_content(),
         details: Some(result.details.clone()),
         usage: result.usage.clone(),
-        added_tool_names: Vec::new(),
         is_error,
         timestamp: crate::util::now_ms(),
     }

@@ -646,7 +646,7 @@ fn escape_xml(value: &str) -> String {
     out
 }
 
-/// Formats the `<available_skills>` listing for the system prompt (pi-rust format).
+/// Formats the `<available_skills>` listing for the system prompt.
 pub fn format_skills_for_prompt(skills: &[Skill]) -> String {
     let visible: Vec<&Skill> = skills.iter().filter(|skill| skill.model_visible()).collect();
     if visible.is_empty() {

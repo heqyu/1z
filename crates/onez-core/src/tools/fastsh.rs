@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rpi_ai::types::{Schema, Tool};
+use crate::llm::types::{Schema, Tool};
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 
@@ -133,7 +133,6 @@ summary of the command's purpose.",
                 "required": ["command"],
                 "additionalProperties": false
             })),
-            constrained_sampling: None,
         };
         FastshTool { schema, exe, cwd }
     }

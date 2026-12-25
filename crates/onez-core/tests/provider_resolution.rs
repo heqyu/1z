@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use rpi_ai::event_stream::create_assistant_message_event_stream;
-use rpi_ai::types::{AssistantMessage, ErrorReason, StopReason};
-use rpi_ai::{
+use onez_core::llm::event_stream::create_assistant_message_event_stream;
+use onez_core::llm::types::{AssistantMessage, ErrorReason, StopReason};
+use onez_core::llm::{
     Api, AssistantMessageEvent, AssistantMessageEventStream, Context, Model, Provider,
     SimpleStreamOptions,
 };

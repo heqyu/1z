@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use rpi_ai::provider::{CacheRetention, SimpleStreamOptions};
-use rpi_ai::types::{Content, Context, Message, StopReason, UserContent, UserMessage};
+use crate::llm::provider::{CacheRetention, SimpleStreamOptions};
+use crate::llm::types::{Content, Context, Message, StopReason, UserContent, UserMessage};
 
 use crate::agent::RunBinding;
 use crate::paths::AppPaths;
@@ -214,7 +214,7 @@ pub async fn generate_title(
 mod tests {
     use super::*;
     use crate::agent::RunBinding;
-    use rpi_ai::providers::faux::{faux_assistant_message, FauxProvider, FauxScript, FauxStep};
+    use crate::llm::providers::faux::{faux_assistant_message, FauxProvider, FauxScript, FauxStep};
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -263,8 +263,8 @@ mod tests {
     fn should_apply_auto_title_only_replaces_placeholder_or_fallback() {
         let mut session = crate::Session::new(std::path::Path::new("/ws"));
         session.messages = vec![crate::engine::AgentMessage::User(
-            rpi_ai::types::UserMessage::new(
-                rpi_ai::types::UserContent::Text(crate::prompt::wrap_user_query(
+            crate::llm::types::UserMessage::new(
+                crate::llm::types::UserContent::Text(crate::prompt::wrap_user_query(
                     "login is broken",
                     false,
                 )),
@@ -312,7 +312,7 @@ mod tests {
         let binding = RunBinding {
             provider,
             model,
-            thinking_level: rpi_ai::ThinkingLevel::Off,
+            thinking_level: crate::llm::ThinkingLevel::Off,
         };
 let title = generate_title(
             &binding,

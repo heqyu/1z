@@ -14,7 +14,7 @@ use crate::engine::{
     AgentBuilder, AgentError, AgentEvent, AgentMessage, AgentTool, AgentToolResult,
     BeforeToolCall, BeforeToolCallResult, TextContentOrImage, ToolResultPartial,
 };
-use rpi_ai::types::{Content, Schema, Tool, Usage};
+use crate::llm::types::{Content, Schema, Tool, Usage};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -253,7 +253,6 @@ files, edit, manage memory or call other subagents. The prompt must be self-cont
             "required": ["description", "prompt"],
             "additionalProperties": false
         })),
-        constrained_sampling: None,
     }
 }
 
@@ -570,7 +569,7 @@ async fn execute_subagent(
         budget_candidates.push(runtime.parent_budget);
     }
     let child_budget = budget_candidates.into_iter().min().unwrap_or(200_000);
-    let replay_thinking = rpi_ai::model::prior_reasoning_is_replayed(&binding.model);
+    let replay_thinking = crate::llm::model::prior_reasoning_is_replayed(&binding.model);
 
     let hit_limit = Arc::new(AtomicBool::new(false));
     let before = child_before_tool_call(hit_limit.clone(), *limits);
@@ -608,8 +607,8 @@ async fn execute_subagent(
 
     let mut progress = ChildProgress::new(kind, binding.model.id.clone(), started);
     let mut rx = child_agent.subscribe();
-    let user_message = AgentMessage::User(rpi_ai::types::UserMessage::new(
-        rpi_ai::types::UserContent::Text(params.prompt),
+    let user_message = AgentMessage::User(crate::llm::types::UserMessage::new(
+        crate::llm::types::UserContent::Text(params.prompt),
         crate::util::now_ms(),
     ));
     let mut prompt = Box::pin(child_agent.prompt_message(user_message));
@@ -987,7 +986,7 @@ impl ChildProgress {
                 if !text.trim().is_empty() {
                     self.last_text = text;
                 }
-                if assistant.stop_reason == rpi_ai::types::StopReason::Error {
+                if assistant.stop_reason == crate::llm::types::StopReason::Error {
                     self.last_model_error = Some(
                         assistant
                             .error_message
@@ -2363,25 +2362,25 @@ mod tests {
 
     struct DummyProvider {
         id: String,
-        models: Vec<rpi_ai::Model>,
+        models: Vec<crate::llm::Model>,
     }
 
     #[async_trait]
-    impl rpi_ai::Provider for DummyProvider {
+    impl crate::llm::Provider for DummyProvider {
         fn id(&self) -> &str {
             &self.id
         }
 
-        fn models(&self) -> &[rpi_ai::Model] {
+        fn models(&self) -> &[crate::llm::Model] {
             &self.models
         }
 
         async fn stream_simple(
             &self,
-            _model: &rpi_ai::Model,
-            _ctx: &rpi_ai::types::Context,
-            _opts: &rpi_ai::provider::SimpleStreamOptions,
-        ) -> rpi_ai::event_stream::AssistantMessageEventStream {
+            _model: &crate::llm::Model,
+            _ctx: &crate::llm::types::Context,
+            _opts: &crate::llm::provider::SimpleStreamOptions,
+        ) -> crate::llm::event_stream::AssistantMessageEventStream {
             unreachable!("resolve_child_binding tests do not stream")
         }
     }
@@ -2390,8 +2389,8 @@ mod tests {
     fn fast_child_binding_skips_resolver_when_easy_model_unset_and_uses_it_when_set() {
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_bg = calls.clone();
-        let faux = rpi_ai::providers::faux::FauxProvider::new(
-            rpi_ai::providers::faux::FauxScript::new(),
+        let faux = crate::llm::providers::faux::FauxProvider::new(
+            crate::llm::providers::faux::FauxScript::new(),
         );
         let mut model = faux.default_model().clone();
         model.id = "m-parent".to_string();
@@ -2399,19 +2398,19 @@ mod tests {
         model.reasoning = true;
         let mut easy_model = model.clone();
         easy_model.id = "m-easy".to_string();
-        let provider: Arc<dyn rpi_ai::Provider> = Arc::new(DummyProvider {
+        let provider: Arc<dyn crate::llm::Provider> = Arc::new(DummyProvider {
             id: "custom".to_string(),
             models: vec![model.clone(), easy_model.clone()],
         });
         let parent_binding = RunBinding {
             provider: provider.clone(),
             model,
-            thinking_level: rpi_ai::ThinkingLevel::High,
+            thinking_level: crate::llm::ThinkingLevel::High,
         };
         let easy_binding = RunBinding {
             provider: provider.clone(),
             model: easy_model,
-            thinking_level: rpi_ai::ThinkingLevel::High,
+            thinking_level: crate::llm::ThinkingLevel::High,
         };
         let mut runtime = SubagentRuntime {
             paths: AppPaths::at(std::env::temp_dir().join("1z-subagent-fast-test")),
@@ -2433,20 +2432,20 @@ mod tests {
         let resolved = resolve_child_binding(&runtime, SubagentKind::Explore, SubagentModel::Fast);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(resolved.model.id, "m-parent");
-        assert_eq!(resolved.thinking_level, rpi_ai::ThinkingLevel::Off);
+        assert_eq!(resolved.thinking_level, crate::llm::ThinkingLevel::Off);
 
         // With an explicit Easy preset model, resolve through the provided resolver.
         runtime.turn_config.presets.easy.model = Some("m-easy".into());
         let resolved = resolve_child_binding(&runtime, SubagentKind::Explore, SubagentModel::Fast);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(resolved.model.id, "m-easy");
-        assert_eq!(resolved.thinking_level, rpi_ai::ThinkingLevel::Off);
+        assert_eq!(resolved.thinking_level, crate::llm::ThinkingLevel::Off);
     }
 
     #[test]
     fn review_child_binding_uses_configured_review_model_and_falls_back_to_parent() {
-        let faux = rpi_ai::providers::faux::FauxProvider::new(
-            rpi_ai::providers::faux::FauxScript::new(),
+        let faux = crate::llm::providers::faux::FauxProvider::new(
+            crate::llm::providers::faux::FauxScript::new(),
         );
         let mut parent_model = faux.default_model().clone();
         parent_model.id = "m-parent".to_string();
@@ -2454,19 +2453,19 @@ mod tests {
         parent_model.reasoning = true;
         let mut review_model = parent_model.clone();
         review_model.id = "m-review".to_string();
-        let provider: Arc<dyn rpi_ai::Provider> = Arc::new(DummyProvider {
+        let provider: Arc<dyn crate::llm::Provider> = Arc::new(DummyProvider {
             id: "custom".to_string(),
             models: vec![parent_model.clone(), review_model.clone()],
         });
         let parent_binding = RunBinding {
             provider: provider.clone(),
             model: parent_model,
-            thinking_level: rpi_ai::ThinkingLevel::Medium,
+            thinking_level: crate::llm::ThinkingLevel::Medium,
         };
         let review_binding = RunBinding {
             provider: provider.clone(),
             model: review_model,
-            thinking_level: rpi_ai::ThinkingLevel::Low,
+            thinking_level: crate::llm::ThinkingLevel::Low,
         };
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_bg = calls.clone();
@@ -2493,7 +2492,7 @@ mod tests {
         let resolved = resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Inherit);
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert_eq!(resolved.model.id, "m-parent");
-        assert_eq!(resolved.thinking_level, rpi_ai::ThinkingLevel::Medium);
+        assert_eq!(resolved.thinking_level, crate::llm::ThinkingLevel::Medium);
 
         // Configured review model: resolves via resolver and respects its default thinking level;
         // takes precedence even if the model argument is `fast`, while `explore` is unaffected.
@@ -2501,7 +2500,7 @@ mod tests {
         let resolved = resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Inherit);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(resolved.model.id, "m-review");
-        assert_eq!(resolved.thinking_level, rpi_ai::ThinkingLevel::Low);
+        assert_eq!(resolved.thinking_level, crate::llm::ThinkingLevel::Low);
 
         let resolved_fast =
             resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Fast);
@@ -2516,19 +2515,19 @@ mod tests {
         runtime.turn_config.subagent.review.thinking_level = Some("high".into());
         let resolved = resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Inherit);
         assert_eq!(resolved.model.id, "m-review");
-        assert_eq!(resolved.thinking_level, rpi_ai::ThinkingLevel::High);
+        assert_eq!(resolved.thinking_level, crate::llm::ThinkingLevel::High);
 
         // Unavailable / missing review model falls back cleanly to the parent binding unchanged.
         runtime.turn_config.subagent.review.model = Some("missing-provider/ghost".into());
         let fallback = resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Inherit);
         assert_eq!(fallback.model.id, "m-parent");
-        assert_eq!(fallback.thinking_level, rpi_ai::ThinkingLevel::Medium);
+        assert_eq!(fallback.thinking_level, crate::llm::ThinkingLevel::Medium);
 
         // Thinking-level-only override (no model set) keeps the parent model with the configured level.
         runtime.turn_config.subagent.review.model = None;
         runtime.turn_config.subagent.review.thinking_level = Some("high".into());
         let tuned = resolve_child_binding(&runtime, SubagentKind::Review, SubagentModel::Inherit);
         assert_eq!(tuned.model.id, "m-parent");
-        assert_eq!(tuned.thinking_level, rpi_ai::ThinkingLevel::High);
+        assert_eq!(tuned.thinking_level, crate::llm::ThinkingLevel::High);
     }
 }

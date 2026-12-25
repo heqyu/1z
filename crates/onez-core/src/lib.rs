@@ -1,6 +1,6 @@
 //! 1z core: the headless agent runtime behind the 1z desktop app.
 //!
-//! 服务商流式层基于 `rpi-ai`；[`provider`] 负责模型目录、凭证解析与执行绑定，[`engine`]
+//! 服务商流式层由原生 [`llm`] 模块实现；[`provider`] 负责模型目录、凭证解析与执行绑定，[`engine`]
 //! 负责智能体循环，[`tools`] 提供内置文件与 Shell 工具。
 //!
 //! On top of those it adds what an agent IDE needs:
@@ -26,6 +26,7 @@ pub mod daemon;
 pub mod diff;
 pub mod engine;
 pub mod image;
+pub mod llm;
 pub mod markdown;
 pub mod mcp;
 pub mod memory;
@@ -49,14 +50,14 @@ pub use config::{AppConfig, AppearancePref, ModelInfo, ProviderForm, ProviderMod
 pub use context::WorkspaceContext;
 pub use mode::{ModeState, WorkMode};
 pub use paths::AppPaths;
-pub use rpi_ai::ThinkingLevel;
+pub use llm::ThinkingLevel;
 pub use session::{Session, SessionStore, SessionSummary};
 pub use todo::{TodoItem, TodoStatus, TodoSummary};
 
 /// Re-exports of engine message and event types used by frontends.
 pub mod types {
     pub use crate::engine::{AgentEvent, AgentMessage, AgentToolResult, TextContentOrImage};
-    pub use rpi_ai::types::{
+    pub use crate::llm::types::{
         Api, AssistantMessage, Content, ImageContent, StopReason, ThinkingContent, ToolCall,
         ToolCallType, ToolResultMessage, ToolResultRole, UserContent, UserMessage,
     };

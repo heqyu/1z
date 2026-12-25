@@ -1,6 +1,6 @@
 # 1z 原生底层运行时实施规范 — Phase 3：替换 `rpi-ai` 与彻底移除 `pi-rust`
 
-> 状态：待实施（依赖 Phase 1 与 Phase 2 已完成）
+> 状态：已实施（依赖 Phase 1 与 Phase 2 已完成）
 >
 > 目标工作树：`E:\aigc\1z-native-runtime`（分支 `feat/native-runtime`）
 >

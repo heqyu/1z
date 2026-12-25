@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rpi_ai::types::{Schema, Tool};
+use crate::llm::types::{Schema, Tool};
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::{AgentError, AgentTool, AgentToolResult, TextContentOrImage, ToolResultPartial};
@@ -65,7 +65,6 @@ present-continuous wording shown while an item is `in_progress`."
                     "required": ["todos"],
                     "additionalProperties": false
                 })),
-                constrained_sampling: None,
             },
             on_update: Arc::new(on_update),
         }

@@ -10,9 +10,9 @@ use super::runner::{is_stream_stall_error, STREAM_STALL_MAX_RETRIES};
 use super::tools::build_tools;
 use super::*;
 use crate::prompt::CheckpointSection;
-use rpi_ai::types::{StopReason, UserContent, UserMessage};
+use crate::llm::types::{StopReason, UserContent, UserMessage};
 
-use rpi_ai::providers::faux::{FauxProvider, FauxScript};
+use crate::llm::providers::faux::{FauxProvider, FauxScript};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -30,7 +30,7 @@ fn faux_binding(script: FauxScript) -> RunBinding {
     RunBinding {
         provider,
         model,
-        thinking_level: rpi_ai::ThinkingLevel::Off,
+        thinking_level: crate::llm::ThinkingLevel::Off,
     }
 }
 
@@ -64,7 +64,7 @@ fn assistant_text(message: &AgentMessage) -> String {
             .content
             .iter()
             .filter_map(|block| match block {
-                rpi_ai::types::Content::Text(text) => Some(text.text.as_str()),
+                crate::llm::types::Content::Text(text) => Some(text.text.as_str()),
                 _ => None,
             })
             .collect(),
@@ -381,9 +381,9 @@ fn resolver_failure_is_reported_as_run_failed() {
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
 
-fn stalled_assistant() -> rpi_ai::types::AssistantMessage {
+fn stalled_assistant() -> crate::llm::types::AssistantMessage {
     let mut message =
-        rpi_ai::providers::faux::faux_assistant_message("Confirmed", StopReason::Error);
+        crate::llm::providers::faux::faux_assistant_message("Confirmed", StopReason::Error);
     message.error_message = Some(
             "http error 408: stream idle timeout: no response bytes received; retry the request or increase --stream-idle-timeout".into(),
         );
@@ -395,8 +395,8 @@ fn stream_idle_timeout_auto_sends_continue_prompt() {
     let (paths, workspace) = temp_workspace("stall-retry");
     let script = FauxScript::new();
     script.set_responses(vec![
-        rpi_ai::providers::faux::FauxStep::message(stalled_assistant()),
-        rpi_ai::providers::faux::FauxStep::text("CONTINUED TASK"),
+        crate::llm::providers::faux::FauxStep::message(stalled_assistant()),
+        crate::llm::providers::faux::FauxStep::text("CONTINUED TASK"),
     ]);
     let binding = faux_binding(script);
     let (service, rx) = service_with(&paths, binding);
@@ -433,10 +433,10 @@ fn stream_idle_timeout_stops_after_max_retries() {
     let (paths, workspace) = temp_workspace("stall-limit");
     let script = FauxScript::new();
     script.set_responses(vec![
-        rpi_ai::providers::faux::FauxStep::message(stalled_assistant()),
-        rpi_ai::providers::faux::FauxStep::message(stalled_assistant()),
-        rpi_ai::providers::faux::FauxStep::message(stalled_assistant()),
-        rpi_ai::providers::faux::FauxStep::text("SHOULD NOT RUN"),
+        crate::llm::providers::faux::FauxStep::message(stalled_assistant()),
+        crate::llm::providers::faux::FauxStep::message(stalled_assistant()),
+        crate::llm::providers::faux::FauxStep::message(stalled_assistant()),
+        crate::llm::providers::faux::FauxStep::text("SHOULD NOT RUN"),
     ]);
     let binding = faux_binding(script);
     let (service, rx) = service_with(&paths, binding);
@@ -478,14 +478,14 @@ fn stream_idle_timeout_stops_after_max_retries() {
 fn interrupted_sse_body_auto_sends_continue_prompt() {
     let (paths, workspace) = temp_workspace("sse-interrupted-retry");
     let mut interrupted =
-        rpi_ai::providers::faux::faux_assistant_message("Partial output", StopReason::Error);
+        crate::llm::providers::faux::faux_assistant_message("Partial output", StopReason::Error);
     interrupted.error_message = Some(
         "sse error: interrupted sse body: error decoding response body: unexpected EOF".into(),
     );
     let script = FauxScript::new();
     script.set_responses(vec![
-        rpi_ai::providers::faux::FauxStep::message(interrupted),
-        rpi_ai::providers::faux::FauxStep::text("RESUMED AFTER SSE DROP"),
+        crate::llm::providers::faux::FauxStep::message(interrupted),
+        crate::llm::providers::faux::FauxStep::text("RESUMED AFTER SSE DROP"),
     ]);
     let binding = faux_binding(script);
     let (service, rx) = service_with(&paths, binding);
@@ -624,10 +624,10 @@ fn write_openai_sse_reply(stream: &mut std::net::TcpStream, content: &str) {
 }
 
 fn local_openai_binding(addr: std::net::SocketAddr) -> RunBinding {
-    let model = rpi_ai::model::Model::new(
+    let model = crate::llm::model::Model::new(
         "test-model",
         "Test Model",
-        rpi_ai::types::Api::OpenaiCompletions,
+        crate::llm::types::Api::OpenaiCompletions,
         "test-http",
         format!("http://{addr}/v1"),
     );
@@ -636,7 +636,7 @@ fn local_openai_binding(addr: std::net::SocketAddr) -> RunBinding {
         .build()
         .expect("build loopback reqwest client");
     let provider = Arc::new(
-        rpi_ai::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_auth(
+        crate::llm::providers::openai_completions::OpenAiCompletionsProvider::with_models_without_auth(
             "test-http",
             http,
             vec![model.clone()],
@@ -645,14 +645,14 @@ fn local_openai_binding(addr: std::net::SocketAddr) -> RunBinding {
     RunBinding {
         provider,
         model,
-        thinking_level: rpi_ai::ThinkingLevel::Off,
+        thinking_level: crate::llm::ThinkingLevel::Off,
     }
 }
 
 fn prior_turn_history() -> Vec<AgentMessage> {
     vec![
         AgentMessage::User(UserMessage::new(UserContent::Text("prior".into()), 1)),
-        AgentMessage::Assistant(Box::new(rpi_ai::providers::faux::faux_assistant_message(
+        AgentMessage::Assistant(Box::new(crate::llm::providers::faux::faux_assistant_message(
             "ok",
             StopReason::Stop,
         ))),

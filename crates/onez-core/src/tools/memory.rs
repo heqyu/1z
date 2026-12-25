@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rpi_ai::types::{Schema, Tool};
+use crate::llm::types::{Schema, Tool};
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::{AgentError, AgentTool, AgentToolResult, ToolResultPartial};
@@ -92,7 +92,6 @@ file name without `.md`. `scope` defaults to \"project\"."
                     },
                     "additionalProperties": false
                 })),
-                constrained_sampling: None,
             },
             backend,
         }
@@ -167,7 +166,6 @@ first body line). `scope` defaults to \"project\". Never store secrets, tokens o
                     "required": ["name", "content"],
                     "additionalProperties": false
                 })),
-                constrained_sampling: None,
             },
             backend,
         }
@@ -241,7 +239,6 @@ defaults to \"project\"."
                     "required": ["name"],
                     "additionalProperties": false
                 })),
-                constrained_sampling: None,
             },
             backend,
         }
@@ -308,7 +305,6 @@ name, description, and type. `scope` defaults to \"project\"."
                     },
                     "additionalProperties": false
                 })),
-                constrained_sampling: None,
             },
             backend,
         }

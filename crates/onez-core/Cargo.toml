@@ -1,13 +1,12 @@
 [package]
 name = "onez-core"
-description = "Headless agent runtime for 1z: config, skills, memory, sessions and the run service on top of pi-rust."
+description = "Headless agent runtime for 1z: config, skills, memory, sessions and the run service."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-rpi-ai = { workspace = true, features = ["providers"] }
 tokio.workspace = true
 tokio-util.workspace = true
 async-trait.workspace = true
@@ -29,6 +28,8 @@ encoding_rs.workspace = true
 codepage.workspace = true
 memchr.workspace = true
 unicode-normalization.workspace = true
+bytes.workspace = true
+jsonschema.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 win32job = "2"

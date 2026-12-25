@@ -6,7 +6,7 @@ use crate::daemon::lifecycle::Sessions;
 use crate::daemon::protocol::{tool_output_text, ToolSnapshot, ToolStatusWire, UiEventWire};
 use crate::engine::{AgentEvent, AgentMessage};
 use crate::session::{Session, SessionStore, TraceEvent, TurnTrace};
-use rpi_ai::types::Content;
+use crate::llm::types::Content;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;

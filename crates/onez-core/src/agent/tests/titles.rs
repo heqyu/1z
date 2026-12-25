@@ -11,22 +11,22 @@ struct TitleAwareProvider {
 }
 
 #[async_trait::async_trait]
-impl rpi_ai::Provider for TitleAwareProvider {
+impl crate::llm::Provider for TitleAwareProvider {
     fn id(&self) -> &str {
         "title-aware-test"
     }
-    fn models(&self) -> &[rpi_ai::Model] {
+    fn models(&self) -> &[crate::llm::Model] {
         self.main.models()
     }
     async fn stream_simple(
         &self,
-        model: &rpi_ai::Model,
-        ctx: &rpi_ai::types::Context,
-        opts: &rpi_ai::provider::SimpleStreamOptions,
-    ) -> rpi_ai::AssistantMessageEventStream {
+        model: &crate::llm::Model,
+        ctx: &crate::llm::types::Context,
+        opts: &crate::llm::provider::SimpleStreamOptions,
+    ) -> crate::llm::AssistantMessageEventStream {
         let is_title = ctx.messages.iter().any(|message| match message {
-            rpi_ai::types::Message::User(user) => match &user.content {
-                rpi_ai::types::UserContent::Text(text) => {
+            crate::llm::types::Message::User(user) => match &user.content {
+                crate::llm::types::UserContent::Text(text) => {
                     text.contains("<user_message>") || text.starts_with("CUSTOM RENAME")
                 }
                 _ => false,
@@ -49,7 +49,7 @@ fn title_aware_binding(main_script: FauxScript, title_script: FauxScript) -> Run
     RunBinding {
         provider,
         model,
-        thinking_level: rpi_ai::ThinkingLevel::Off,
+        thinking_level: crate::llm::ThinkingLevel::Off,
     }
 }
 
@@ -65,14 +65,14 @@ fn new_session_gets_an_auto_title_from_the_rename_prompt_template() {
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen_step = seen.clone();
     let title_script = FauxScript::new();
-    title_script.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
+    title_script.set_responses(vec![crate::llm::providers::faux::FauxStep::factory(
         move |ctx| {
             let text = ctx
                 .messages
                 .iter()
                 .find_map(|message| match message {
-                    rpi_ai::types::Message::User(user) => match &user.content {
-                        rpi_ai::types::UserContent::Text(text) => Some(text.clone()),
+                    crate::llm::types::Message::User(user) => match &user.content {
+                        crate::llm::types::UserContent::Text(text) => Some(text.clone()),
                         _ => None,
                     },
                     _ => None,
@@ -81,7 +81,7 @@ fn new_session_gets_an_auto_title_from_the_rename_prompt_template() {
             if let Ok(mut slot) = seen_step.lock() {
                 slot.push(text);
             }
-            rpi_ai::providers::faux::faux_assistant_message("修复登录 bug", StopReason::Stop)
+            crate::llm::providers::faux::faux_assistant_message("修复登录 bug", StopReason::Stop)
         },
     )]);
     let binding = title_aware_binding(FauxScript::new().with_text("MAIN REPLY"), title_script);
@@ -146,14 +146,14 @@ fn new_session_auto_title_uses_the_editable_rename_markdown() {
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen_step = seen.clone();
     let title_script = FauxScript::new();
-    title_script.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
+    title_script.set_responses(vec![crate::llm::providers::faux::FauxStep::factory(
         move |ctx| {
             let text = ctx
                 .messages
                 .iter()
                 .find_map(|message| match message {
-                    rpi_ai::types::Message::User(user) => match &user.content {
-                        rpi_ai::types::UserContent::Text(text) => Some(text.clone()),
+                    crate::llm::types::Message::User(user) => match &user.content {
+                        crate::llm::types::UserContent::Text(text) => Some(text.clone()),
                         _ => None,
                     },
                     _ => None,
@@ -162,7 +162,7 @@ fn new_session_auto_title_uses_the_editable_rename_markdown() {
             if let Ok(mut slot) = seen_step.lock() {
                 slot.push(text);
             }
-            rpi_ai::providers::faux::faux_assistant_message("CUSTOM TITLE", StopReason::Stop)
+            crate::llm::providers::faux::faux_assistant_message("CUSTOM TITLE", StopReason::Stop)
         },
     )]);
     let binding = title_aware_binding(FauxScript::new().with_text("OK"), title_script);
@@ -206,8 +206,8 @@ fn auto_title_skips_sessions_with_user_history_or_a_manual_title() {
     let mut named = crate::session::Session::new(&workspace);
     named.id = "s-named".into();
     named.title = "我的任务".into();
-    named.messages = vec![AgentMessage::User(rpi_ai::types::UserMessage::new(
-        rpi_ai::types::UserContent::Text("old question".into()),
+    named.messages = vec![AgentMessage::User(crate::llm::types::UserMessage::new(
+        crate::llm::types::UserContent::Text("old question".into()),
         1,
     ))];
     store.save(&mut named).unwrap();
@@ -223,10 +223,10 @@ fn auto_title_skips_sessions_with_user_history_or_a_manual_title() {
     let seen = Arc::new(Mutex::new(0usize));
     let seen_step = seen.clone();
     let title_script = FauxScript::new();
-    title_script.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
+    title_script.set_responses(vec![crate::llm::providers::faux::FauxStep::factory(
         move |_| {
             *seen_step.lock().unwrap() += 1;
-            rpi_ai::providers::faux::faux_assistant_message("SHOULD NOT RUN", StopReason::Stop)
+            crate::llm::providers::faux::faux_assistant_message("SHOULD NOT RUN", StopReason::Stop)
         },
     )]);
     let binding = title_aware_binding(FauxScript::new().with_text("OK"), title_script);
@@ -245,8 +245,8 @@ fn auto_title_skips_sessions_with_user_history_or_a_manual_title() {
         &workspace,
         "s-named",
         "follow up",
-        vec![AgentMessage::User(rpi_ai::types::UserMessage::new(
-            rpi_ai::types::UserContent::Text("old question".into()),
+        vec![AgentMessage::User(crate::llm::types::UserMessage::new(
+            crate::llm::types::UserContent::Text("old question".into()),
             1,
         ))],
     );
@@ -277,23 +277,23 @@ fn auto_title_request_uses_a_fresh_attempt_without_blocking_the_main_turn() {
     let seen_tools: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
     let seen_step = seen_tools.clone();
     let title_script = FauxScript::new();
-    title_script.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
+    title_script.set_responses(vec![crate::llm::providers::faux::FauxStep::factory(
         move |ctx| {
             if let Ok(mut slot) = seen_step.lock() {
                 slot.push(ctx.tools.len());
             }
-            rpi_ai::providers::faux::faux_assistant_message("新标题", StopReason::Stop)
+            crate::llm::providers::faux::faux_assistant_message("新标题", StopReason::Stop)
         },
     )]);
     let binding = {
         let main = FauxProvider::new(FauxScript::new().with_text("MAIN REPLY"));
         let model = main.default_model().clone();
         let title = FauxProvider::new(title_script);
-        let provider: Arc<dyn rpi_ai::Provider> = Arc::new(TitleAwareProvider { main, title });
+        let provider: Arc<dyn crate::llm::Provider> = Arc::new(TitleAwareProvider { main, title });
         RunBinding {
             provider,
             model,
-            thinking_level: rpi_ai::ThinkingLevel::Off,
+            thinking_level: crate::llm::ThinkingLevel::Off,
         }
     };
     let (tx, rx) = channel();

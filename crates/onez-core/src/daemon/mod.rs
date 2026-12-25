@@ -46,8 +46,8 @@ mod tests {
     use crate::paths::AppPaths;
     use crate::session::SessionStore;
     use crate::types::{AgentMessage, Content};
-    use rpi_ai::providers::faux::{FauxProvider, FauxScript};
-    use rpi_ai::ThinkingLevel;
+    use crate::llm::providers::faux::{FauxProvider, FauxScript};
+    use crate::llm::ThinkingLevel;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn startup_recovers_interrupted_sessions() {
-        use rpi_ai::types::{
+        use crate::llm::types::{
             Api, AssistantMessage, StopReason, ToolCall, ToolCallType, UserContent, UserMessage,
         };
 
@@ -325,9 +325,6 @@ mod tests {
             id: "call-1".into(),
             name: "read".into(),
             arguments: serde_json::json!({"path": "README.md"}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         })];
         session.messages = vec![
             AgentMessage::User(UserMessage::new(UserContent::Text("q".into()), 1)),
@@ -569,7 +566,7 @@ mod tests {
     #[test]
     fn started_session_locks_mode_and_supports_checkpoint_rollback() {
         use crate::mode::{WorkMode, ROLLBACK_NOTICE};
-        use rpi_ai::providers::faux::FauxStep;
+        use crate::llm::providers::faux::FauxStep;
 
         let root = std::env::temp_dir().join(format!(
             "1z-daemon-mode-test-{}",
@@ -743,8 +740,8 @@ mod tests {
     #[test]
     fn ask_user_question_waits_for_client_answer_and_reconnect_snapshot() {
         use crate::ask_user::{QuestionAnswer, QuestionResolution};
-        use rpi_ai::providers::faux::{faux_assistant_message, FauxStep};
-        use rpi_ai::types::{Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType};
+        use crate::llm::providers::faux::{faux_assistant_message, FauxStep};
+        use crate::llm::types::{Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType};
 
         let root = std::env::temp_dir().join(format!(
             "1z-daemon-ask-user-{}-{}",
@@ -772,9 +769,6 @@ mod tests {
                     ]
                 }]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         })];
         let script = FauxScript::new();
         script.set_responses(vec![
@@ -912,8 +906,8 @@ mod tests {
 
     #[test]
     fn ask_user_question_abort_cancels_waiter_without_hanging() {
-        use rpi_ai::providers::faux::FauxStep;
-        use rpi_ai::types::{Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType};
+        use crate::llm::providers::faux::FauxStep;
+        use crate::llm::types::{Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType};
 
         let root = std::env::temp_dir().join(format!(
             "1z-daemon-ask-abort-{}-{}",
@@ -940,9 +934,6 @@ mod tests {
                     ]
                 }]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         })];
         let script = FauxScript::new();
         script.set_responses(vec![FauxStep::Message(call_msg)]);
@@ -1010,8 +1001,8 @@ mod tests {
     #[test]
     fn todo_write_updates_live_subscribers_and_persists_in_session() {
         use crate::todo::TodoStatus;
-        use rpi_ai::providers::faux::{faux_assistant_message, FauxStep};
-        use rpi_ai::types::{Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType};
+        use crate::llm::providers::faux::{faux_assistant_message, FauxStep};
+        use crate::llm::types::{Api, AssistantMessage, Content, StopReason, ToolCall, ToolCallType};
 
         let root = std::env::temp_dir().join(format!(
             "1z-daemon-todo-test-{}",
@@ -1034,9 +1025,6 @@ mod tests {
                     { "id": "3", "content": "Verify", "status": "pending" }
                 ]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         })];
         let script = FauxScript::new();
         script.set_responses(vec![

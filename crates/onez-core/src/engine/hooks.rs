@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use rpi_ai::provider::{CacheRetention, SimpleStreamOptions};
-use rpi_ai::types::{Message, ThinkingLevel};
-use rpi_ai::Model;
+use crate::llm::provider::{CacheRetention, SimpleStreamOptions};
+use crate::llm::types::{Message, ThinkingLevel};
+use crate::llm::Model;
 use tokio_util::sync::CancellationToken;
 
 use super::message::AgentMessage;

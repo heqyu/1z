@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use rpi_ai::provider::SimpleStreamOptions;
-use rpi_ai::Model;
+use crate::llm::provider::SimpleStreamOptions;
+use crate::llm::Model;
 
 use super::credentials::{oauth_needs_refresh, OAuthRefresher};
 
@@ -265,7 +265,7 @@ mod tests {
         Model::new(
             "model",
             "Model",
-            rpi_ai::Api::OpenaiCompletions,
+            crate::llm::Api::OpenaiCompletions,
             "account",
             "https://example.com",
         )
@@ -276,7 +276,7 @@ mod tests {
         let mut raw = Model::new(
             "model",
             "Model",
-            rpi_ai::Api::OpenaiCompletions,
+            crate::llm::Api::OpenaiCompletions,
             "gateway",
             "https://user:pass@gateway.example/v1?key=secret#frag",
         );
@@ -297,7 +297,7 @@ mod tests {
         let mut raw = Model::new(
             "model",
             "Model",
-            rpi_ai::Api::OpenaiCompletions,
+            crate::llm::Api::OpenaiCompletions,
             "account",
             "https://gateway.example/v1",
         );
@@ -322,7 +322,7 @@ mod tests {
         let mut raw = Model::new(
             "model",
             "Model",
-            rpi_ai::Api::AnthropicMessages,
+            crate::llm::Api::AnthropicMessages,
             "gateway",
             "https://configured.example",
         );
@@ -364,7 +364,7 @@ mod tests {
         let unknown = Model::new(
             "other",
             "other",
-            rpi_ai::Api::AnthropicMessages,
+            crate::llm::Api::AnthropicMessages,
             "gateway",
             "https://untrusted.example",
         );

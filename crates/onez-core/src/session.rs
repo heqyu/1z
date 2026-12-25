@@ -1,6 +1,6 @@
 //! Session records and persistence (`~/.1z/sessions.db`, SQLite with WAL).
 //!
-//! A session stores the full pi-rust `AgentMessage` transcript so a conversation can be
+//! A session stores the full `AgentMessage` transcript so a conversation can be
 //! reopened, continued and forked. Forking from a user message copies the history before that
 //! message into a new session and re-runs the message there.
 
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::engine::AgentMessage;
-use rpi_ai::types::{Api, AssistantMessage, Content, StopReason, ToolCall, UserContent, UserMessage};
+use crate::llm::types::{Api, AssistantMessage, Content, StopReason, ToolCall, UserContent, UserMessage};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
@@ -395,7 +395,7 @@ pub fn user_message_display_text(message: &UserMessage) -> String {
 }
 
 /// Image attachments of a user message, in order.
-pub fn user_message_images(message: &UserMessage) -> Vec<&rpi_ai::types::ImageContent> {
+pub fn user_message_images(message: &UserMessage) -> Vec<&crate::llm::types::ImageContent> {
     match &message.content {
         UserContent::Text(_) => Vec::new(),
         UserContent::Blocks(blocks) => blocks
@@ -504,7 +504,6 @@ fn interrupted_assistant(original: &AssistantMessage) -> AssistantMessage {
     repaired.content = content;
     repaired.stop_reason = StopReason::Aborted;
     repaired.error_message = None;
-    repaired.deferred = None;
     repaired.response_id = None;
     repaired.response_model = None;
     repaired.raw_stop_reason = None;
@@ -778,16 +777,16 @@ pub fn estimate_message_tokens(message: &AgentMessage) -> u64 {
 /// Token estimate for one provider-facing message (already projected: images are compressed,
 /// compaction summaries are plain user text). `replay_thinking` matches the model's wire
 /// behavior, exactly like [`estimate_message_tokens_with_replay`].
-pub fn estimate_provider_message_tokens(message: &rpi_ai::types::Message, replay_thinking: bool) -> u64 {
+pub fn estimate_provider_message_tokens(message: &crate::llm::types::Message, replay_thinking: bool) -> u64 {
     let body = match message {
-        rpi_ai::types::Message::User(user) => match &user.content {
+        crate::llm::types::Message::User(user) => match &user.content {
             UserContent::Text(text) => estimate_text_tokens(text),
             UserContent::Blocks(blocks) => estimate_content_tokens(blocks, replay_thinking),
         },
-        rpi_ai::types::Message::Assistant(assistant) => {
+        crate::llm::types::Message::Assistant(assistant) => {
             estimate_content_tokens(&assistant.content, replay_thinking)
         }
-        rpi_ai::types::Message::ToolResult(result) => {
+        crate::llm::types::Message::ToolResult(result) => {
             estimate_content_tokens(&result.content, replay_thinking)
         }
     };
@@ -1719,8 +1718,8 @@ impl SessionStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rpi_ai::types::{AssistantMessage, UserRole};
-    use rpi_ai::ThinkingLevel;
+    use crate::llm::types::{AssistantMessage, UserRole};
+    use crate::llm::ThinkingLevel;
 
     fn user(text: &str) -> AgentMessage {
         AgentMessage::User(UserMessage {
@@ -1731,10 +1730,10 @@ mod tests {
     }
 
     fn assistant(text: &str) -> AgentMessage {
-        let mut message = AssistantMessage::empty(rpi_ai::Api::OpenaiCompletions, "p", "m", now_ms());
+        let mut message = AssistantMessage::empty(crate::llm::Api::OpenaiCompletions, "p", "m", now_ms());
         message.error_message = None;
-        message.content = vec![Content::Text(rpi_ai::types::TextContent {
-            kind: rpi_ai::types::TextContentType,
+        message.content = vec![Content::Text(crate::llm::types::TextContent {
+            kind: crate::llm::types::TextContentType,
             text: text.to_string(),
             text_signature: None,
         })];
@@ -1926,7 +1925,7 @@ mod tests {
 
     #[test]
     fn context_tokens_anchor_on_usage_and_estimate_trailing() {
-        let mut measured = AssistantMessage::empty(rpi_ai::Api::OpenaiCompletions, "p", "m", 2);
+        let mut measured = AssistantMessage::empty(crate::llm::Api::OpenaiCompletions, "p", "m", 2);
         measured.stop_reason = StopReason::Stop;
         measured.content = vec![Content::text("short answer")];
         measured.usage.total_tokens = 1200;
@@ -1945,14 +1944,14 @@ mod tests {
         assert!(used > 1200 && used < 1400, "unexpected estimate {used}");
 
         // A streaming partial assistant adds its own estimate.
-        let mut partial = AssistantMessage::empty(rpi_ai::Api::OpenaiCompletions, "p", "m", 3);
+        let mut partial = AssistantMessage::empty(crate::llm::Api::OpenaiCompletions, "p", "m", 3);
         let streamed = "streaming words ".repeat(50);
         partial.content = vec![Content::text(&streamed)];
         let streaming = context_tokens(&messages, Some(&partial));
         assert!(streaming > 1200 + 100, "unexpected streaming estimate {streaming}");
 
         // Aborted / error usage is ignored; the previous valid turn still anchors.
-        let mut aborted = AssistantMessage::empty(rpi_ai::Api::OpenaiCompletions, "p", "m", 4);
+        let mut aborted = AssistantMessage::empty(crate::llm::Api::OpenaiCompletions, "p", "m", 4);
         aborted.stop_reason = StopReason::Aborted;
         aborted.usage.total_tokens = 99_999;
         let mut with_aborted = messages.clone();
@@ -1967,7 +1966,7 @@ mod tests {
 
     #[test]
     fn context_tokens_only_counts_active_context_after_compaction() {
-        let mut measured = AssistantMessage::empty(rpi_ai::Api::OpenaiCompletions, "p", "m", 2);
+        let mut measured = AssistantMessage::empty(crate::llm::Api::OpenaiCompletions, "p", "m", 2);
         measured.stop_reason = StopReason::Stop;
         measured.content = vec![Content::text("long old answer ".repeat(100))];
         measured.usage.total_tokens = 5000;
@@ -2036,7 +2035,7 @@ mod tests {
 
         // A provider-reported anchor already includes system prompt and tools, so overhead is
         // not added again.
-        let mut measured = AssistantMessage::empty(rpi_ai::Api::OpenaiCompletions, "p", "m", 2);
+        let mut measured = AssistantMessage::empty(crate::llm::Api::OpenaiCompletions, "p", "m", 2);
         measured.stop_reason = StopReason::Stop;
         measured.usage.total_tokens = 1200;
         let anchored = vec![user("你好"), AgentMessage::Assistant(Box::new(measured))];
@@ -2052,27 +2051,23 @@ mod tests {
         }
         for id in ids {
             message.content.push(Content::ToolCall(ToolCall {
-                kind: rpi_ai::types::ToolCallType,
+                kind: crate::llm::types::ToolCallType,
                 id: (*id).to_string(),
                 name: "read".into(),
                 arguments: serde_json::json!({"path": "a.rs"}),
-                thought_signature: None,
-                namespace: None,
-                recorded: None,
             }));
         }
         AgentMessage::Assistant(Box::new(message))
     }
 
     fn tool_result_at(id: &str, timestamp: i64) -> AgentMessage {
-        AgentMessage::ToolResult(Box::new(rpi_ai::types::ToolResultMessage {
-            role: rpi_ai::types::ToolResultRole,
+        AgentMessage::ToolResult(Box::new(crate::llm::types::ToolResultMessage {
+            role: crate::llm::types::ToolResultRole,
             tool_call_id: id.to_string(),
             tool_name: "read".into(),
             content: vec![Content::text("ok")],
             details: None,
             usage: None,
-            added_tool_names: Vec::new(),
             is_error: false,
             timestamp,
         }))
@@ -2416,22 +2411,18 @@ mod tests {
             let mut assistant = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", ts);
             assistant.stop_reason = StopReason::ToolUse;
             assistant.content = vec![Content::ToolCall(ToolCall {
-                kind: rpi_ai::types::ToolCallType,
+                kind: crate::llm::types::ToolCallType,
                 id: id.into(),
                 name: crate::tools::TODO_WRITE_TOOL.into(),
                 arguments: args,
-                thought_signature: None,
-                namespace: None,
-                recorded: None,
             })];
-            let result = rpi_ai::types::ToolResultMessage {
-                role: rpi_ai::types::ToolResultRole,
+            let result = crate::llm::types::ToolResultMessage {
+                role: crate::llm::types::ToolResultRole,
                 tool_call_id: id.into(),
                 tool_name: crate::tools::TODO_WRITE_TOOL.into(),
                 content: vec![Content::text("Todos updated.")],
                 details: None,
                 usage: None,
-                added_tool_names: Vec::new(),
                 is_error: false,
                 timestamp: ts + 1,
             };

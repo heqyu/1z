@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use crate::engine::AgentMessage;
-use rpi_ai::types::Content;
+use crate::llm::types::Content;
 use serde::{Deserialize, Serialize};
 
 /// Hard upper bound on items accepted in a single `todo_write` call.
@@ -290,7 +290,7 @@ pub fn todos_from_messages(messages: &[AgentMessage]) -> Option<Vec<TodoItem>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rpi_ai::types::{
+    use crate::llm::types::{
         Api, AssistantMessage, StopReason, ToolCall, ToolCallType, ToolResultMessage,
         ToolResultRole,
     };
@@ -384,9 +384,6 @@ mod tests {
             arguments: serde_json::json!({
                 "todos": [{ "id": "1", "content": "First step", "status": "completed" }]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         })];
         let result_ok = ToolResultMessage {
             role: ToolResultRole,
@@ -395,7 +392,6 @@ mod tests {
             content: vec![Content::text("ok")],
             details: None,
             usage: None,
-            added_tool_names: Vec::new(),
             is_error: false,
             timestamp: 2,
         };
@@ -409,9 +405,6 @@ mod tests {
             arguments: serde_json::json!({
                 "todos": [{ "id": "1", "content": "Failed update", "status": "pending" }]
             }),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         })];
         let result_err = ToolResultMessage {
             role: ToolResultRole,
@@ -420,7 +413,6 @@ mod tests {
             content: vec![Content::text("boom")],
             details: None,
             usage: None,
-            added_tool_names: Vec::new(),
             is_error: true,
             timestamp: 4,
         };

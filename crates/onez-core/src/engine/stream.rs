@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use rpi_ai::event_stream::create_assistant_message_event_stream;
-use rpi_ai::provider::SimpleStreamOptions;
-use rpi_ai::types::{AssistantMessage, AssistantMessageEvent, Context, ErrorReason, StopReason};
-use rpi_ai::{AssistantMessageEventStream, Model};
+use crate::llm::event_stream::create_assistant_message_event_stream;
+use crate::llm::provider::SimpleStreamOptions;
+use crate::llm::types::{AssistantMessage, AssistantMessageEvent, Context, ErrorReason, StopReason};
+use crate::llm::{AssistantMessageEventStream, Model};
 
 /// Asynchronous provider opening. The future may borrow model/context/options until it returns
 /// the stream; the returned stream must not retain those borrows.

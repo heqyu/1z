@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use rpi_ai::types::{Schema, Tool};
+use crate::llm::types::{Schema, Tool};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -487,7 +487,6 @@ Users can always type a custom answer via Other or skip the question. After answ
                 "required": ["questions"],
                 "additionalProperties": false
             })),
-            constrained_sampling: None,
         };
         Self {
             schema,

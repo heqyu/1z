@@ -124,15 +124,15 @@ fn session_goal_is_injected_into_the_system_prompt() {
     let seen = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen_step = seen.clone();
     let script = FauxScript::new();
-    script.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
+    script.set_responses(vec![crate::llm::providers::faux::FauxStep::factory(
         move |ctx| {
             if let Ok(mut slot) = seen_step.lock() {
                 slot.push(
                     ctx.messages
                         .iter()
                         .filter_map(|message| match message {
-                            rpi_ai::types::Message::User(user) => match &user.content {
-                                rpi_ai::types::UserContent::Text(text) => Some(text.clone()),
+                            crate::llm::types::Message::User(user) => match &user.content {
+                                crate::llm::types::UserContent::Text(text) => Some(text.clone()),
                                 _ => None,
                             },
                             _ => None,
@@ -141,7 +141,7 @@ fn session_goal_is_injected_into_the_system_prompt() {
                         .join("\n"),
                 );
             }
-            rpi_ai::providers::faux::faux_assistant_message("GOAL DONE", StopReason::Stop)
+            crate::llm::providers::faux::faux_assistant_message("GOAL DONE", StopReason::Stop)
         },
     )]);
     let binding = faux_binding(script);
@@ -181,15 +181,15 @@ fn session_goal_is_injected_into_the_system_prompt() {
     // A follow-up run must not have the cleared goal injected again.
     let seen_second = seen.clone();
     let script2 = FauxScript::new();
-    script2.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
+    script2.set_responses(vec![crate::llm::providers::faux::FauxStep::factory(
         move |ctx| {
             if let Ok(mut slot) = seen_second.lock() {
                 slot.push(
                     ctx.messages
                         .iter()
                         .filter_map(|message| match message {
-                            rpi_ai::types::Message::User(user) => match &user.content {
-                                rpi_ai::types::UserContent::Text(text) => Some(text.clone()),
+                            crate::llm::types::Message::User(user) => match &user.content {
+                                crate::llm::types::UserContent::Text(text) => Some(text.clone()),
                                 _ => None,
                             },
                             _ => None,
@@ -198,7 +198,7 @@ fn session_goal_is_injected_into_the_system_prompt() {
                         .join("\n"),
                 );
             }
-            rpi_ai::providers::faux::faux_assistant_message("NEXT", StopReason::Stop)
+            crate::llm::providers::faux::faux_assistant_message("NEXT", StopReason::Stop)
         },
     )]);
     let (service2, rx2) = service_with(&paths, faux_binding(script2));
@@ -218,7 +218,7 @@ fn session_goal_is_injected_into_the_system_prompt() {
 
 #[test]
 fn auto_compaction_summarizes_before_a_turn_above_the_threshold() {
-    use rpi_ai::types::Message;
+    use crate::llm::types::Message;
 
     let (paths, workspace) = temp_workspace("auto-compact");
     let script = FauxScript::new()
@@ -230,15 +230,15 @@ fn auto_compaction_summarizes_before_a_turn_above_the_threshold() {
     let binding = RunBinding {
         provider,
         model,
-        thinking_level: rpi_ai::ThinkingLevel::Off,
+        thinking_level: crate::llm::ThinkingLevel::Off,
     };
     let (service, rx) = service_with(&paths, binding);
     let mut old_assistant =
-        rpi_ai::types::AssistantMessage::empty(rpi_ai::Api::OpenaiCompletions, "faux", "faux-1", 2);
+        crate::llm::types::AssistantMessage::empty(crate::llm::Api::OpenaiCompletions, "faux", "faux-1", 2);
     old_assistant.stop_reason = StopReason::Stop;
-    old_assistant.content = vec![rpi_ai::types::Content::text("old answer")];
+    old_assistant.content = vec![crate::llm::types::Content::text("old answer")];
     let mut recent_assistant = old_assistant.clone();
-    recent_assistant.content = vec![rpi_ai::types::Content::text("recent answer, option two")];
+    recent_assistant.content = vec![crate::llm::types::Content::text("recent answer, option two")];
     let history = vec![
         AgentMessage::User(UserMessage::new(
             UserContent::Text("context ".repeat(16_000)),
@@ -279,7 +279,7 @@ fn auto_compaction_summarizes_before_a_turn_above_the_threshold() {
     assert!(
         matches!(projected.as_slice(), [Message::User(_), Message::User(user), Message::Assistant(reply)]
         if matches!(&user.content, UserContent::Text(text) if text == "recent exact question")
-        && rpi_ai::types::Content::text_only(&reply.content, "") == "recent answer, option two")
+        && crate::llm::types::Content::text_only(&reply.content, "") == "recent answer, option two")
     );
     assert_eq!(turn_texts(&events), vec!["next question".to_string()]);
     let (messages, error) = events
@@ -315,30 +315,30 @@ fn prompt_images_and_read_tool_images_reach_the_model() {
     let seen_step = seen.clone();
     let script = FauxScript::new();
     script.set_responses(vec![
-        rpi_ai::providers::faux::FauxStep::tool_call(
+        crate::llm::providers::faux::FauxStep::tool_call(
             "read",
             serde_json::json!({"path": "shot.png"}),
         ),
-        rpi_ai::providers::faux::FauxStep::factory(move |ctx| {
+        crate::llm::providers::faux::FauxStep::factory(move |ctx| {
             let mut prompt_image = false;
             let mut tool_image = false;
             for message in &ctx.messages {
                 match message {
-                    rpi_ai::types::Message::User(user) => {
-                        if let rpi_ai::types::UserContent::Blocks(blocks) = &user.content {
+                    crate::llm::types::Message::User(user) => {
+                        if let crate::llm::types::UserContent::Blocks(blocks) = &user.content {
                             if blocks
                                 .iter()
-                                .any(|block| matches!(block, rpi_ai::types::Content::Image(_)))
+                                .any(|block| matches!(block, crate::llm::types::Content::Image(_)))
                             {
                                 prompt_image = true;
                             }
                         }
                     }
-                    rpi_ai::types::Message::ToolResult(result)
+                    crate::llm::types::Message::ToolResult(result)
                         if result
                             .content
                             .iter()
-                            .any(|block| matches!(block, rpi_ai::types::Content::Image(_))) =>
+                            .any(|block| matches!(block, crate::llm::types::Content::Image(_))) =>
                     {
                         tool_image = true;
                     }
@@ -348,9 +348,9 @@ fn prompt_images_and_read_tool_images_reach_the_model() {
             if let Ok(mut slot) = seen_step.lock() {
                 *slot = (prompt_image, tool_image);
             }
-            rpi_ai::providers::faux::faux_assistant_message(
+            crate::llm::providers::faux::faux_assistant_message(
                 "IMAGE SEEN",
-                rpi_ai::types::StopReason::Stop,
+                crate::llm::types::StopReason::Stop,
             )
         }),
     ]);
@@ -413,11 +413,11 @@ fn prompt_images_and_read_tool_images_reach_the_model() {
     assert!(result
         .content
         .iter()
-        .any(|block| matches!(block, rpi_ai::types::Content::Image(_))));
+        .any(|block| matches!(block, crate::llm::types::Content::Image(_))));
     assert!(result
             .content
             .iter()
-            .any(|block| matches!(block, rpi_ai::types::Content::Text(text) if text.text.contains("Read image file"))));
+            .any(|block| matches!(block, crate::llm::types::Content::Text(text) if text.text.contains("Read image file"))));
     // The stored transcript keeps the original PNG; only the model request gets WebP.
     let stored_image = crate::session::user_message_images(user)[0];
     assert_eq!(stored_image.mime_type, "image/png");
@@ -425,7 +425,7 @@ fn prompt_images_and_read_tool_images_reach_the_model() {
         .content
         .iter()
         .find_map(|block| match block {
-            rpi_ai::types::Content::Image(image) => Some(image),
+            crate::llm::types::Content::Image(image) => Some(image),
             _ => None,
         })
         .unwrap();
@@ -439,18 +439,18 @@ fn prompt_images_and_read_tool_images_reach_the_model() {
     let projected_image = projected
         .iter()
         .find_map(|message| match message {
-            rpi_ai::types::Message::User(user) => match &user.content {
-                rpi_ai::types::UserContent::Blocks(blocks) => {
+            crate::llm::types::Message::User(user) => match &user.content {
+                crate::llm::types::UserContent::Blocks(blocks) => {
                     blocks.iter().find_map(|block| match block {
-                        rpi_ai::types::Content::Image(image) => Some(image.clone()),
+                        crate::llm::types::Content::Image(image) => Some(image.clone()),
                         _ => None,
                     })
                 }
                 _ => None,
             },
-            rpi_ai::types::Message::ToolResult(result) => {
+            crate::llm::types::Message::ToolResult(result) => {
                 result.content.iter().find_map(|block| match block {
-                    rpi_ai::types::Content::Image(image) => Some(image.clone()),
+                    crate::llm::types::Content::Image(image) => Some(image.clone()),
                     _ => None,
                 })
             }
@@ -473,14 +473,14 @@ fn context_budget_trims_model_request_but_keeps_visible_history() {
     script.set_responses(vec![
         // Empty summary reply: automatic compaction fails and the request falls back to
         // trimming the oldest turns to fit the budget.
-        rpi_ai::providers::faux::FauxStep::text(""),
-        rpi_ai::providers::faux::FauxStep::factory(move |ctx| {
+        crate::llm::providers::faux::FauxStep::text(""),
+        crate::llm::providers::faux::FauxStep::factory(move |ctx| {
             let user_texts: Vec<String> = ctx
                 .messages
                 .iter()
                 .filter_map(|message| match message {
-                    rpi_ai::types::Message::User(user) => match &user.content {
-                        rpi_ai::types::UserContent::Text(text) => Some(text.clone()),
+                    crate::llm::types::Message::User(user) => match &user.content {
+                        crate::llm::types::UserContent::Text(text) => Some(text.clone()),
                         _ => None,
                     },
                     _ => None,
@@ -489,9 +489,9 @@ fn context_budget_trims_model_request_but_keeps_visible_history() {
             if let Ok(mut slot) = seen_step.lock() {
                 slot.push(user_texts);
             }
-            rpi_ai::providers::faux::faux_assistant_message(
+            crate::llm::providers::faux::faux_assistant_message(
                 "TRIMMED REPLY",
-                rpi_ai::types::StopReason::Stop,
+                crate::llm::types::StopReason::Stop,
             )
         }),
     ]);
@@ -501,30 +501,30 @@ fn context_budget_trims_model_request_but_keeps_visible_history() {
     let binding = RunBinding {
         provider,
         model,
-        thinking_level: rpi_ai::ThinkingLevel::Off,
+        thinking_level: crate::llm::ThinkingLevel::Off,
     };
     let (service, rx) = service_with(&paths, binding);
 
     let old_text = format!("OLD {}", "x".repeat(200_000));
     let history = vec![
-        AgentMessage::User(rpi_ai::types::UserMessage::new(
-            rpi_ai::types::UserContent::Text(crate::prompt::wrap_user_query(&old_text, false)),
+        AgentMessage::User(crate::llm::types::UserMessage::new(
+            crate::llm::types::UserContent::Text(crate::prompt::wrap_user_query(&old_text, false)),
             1,
         )),
-        AgentMessage::Assistant(Box::new(rpi_ai::providers::faux::faux_assistant_message(
+        AgentMessage::Assistant(Box::new(crate::llm::providers::faux::faux_assistant_message(
             "OLD ANSWER",
-            rpi_ai::types::StopReason::Stop,
+            crate::llm::types::StopReason::Stop,
         ))),
-        AgentMessage::User(rpi_ai::types::UserMessage::new(
-            rpi_ai::types::UserContent::Text(crate::prompt::wrap_user_query(
+        AgentMessage::User(crate::llm::types::UserMessage::new(
+            crate::llm::types::UserContent::Text(crate::prompt::wrap_user_query(
                 "recent question",
                 false,
             )),
             3,
         )),
-        AgentMessage::Assistant(Box::new(rpi_ai::providers::faux::faux_assistant_message(
+        AgentMessage::Assistant(Box::new(crate::llm::providers::faux::faux_assistant_message(
             "recent answer",
-            rpi_ai::types::StopReason::Stop,
+            crate::llm::types::StopReason::Stop,
         ))),
     ];
     let mut config = AppConfig::default();
@@ -584,22 +584,22 @@ fn context_budget_trims_tool_loop_steps_within_one_turn() {
     let seen_step = seen.clone();
     let script = FauxScript::new();
     let big_result = "result line\n".repeat(12_000);
-    let mut steps: Vec<rpi_ai::providers::faux::FauxStep> = Vec::new();
+    let mut steps: Vec<crate::llm::providers::faux::FauxStep> = Vec::new();
     for _ in 0..8 {
-        steps.push(rpi_ai::providers::faux::FauxStep::tool_call(
+        steps.push(crate::llm::providers::faux::FauxStep::tool_call(
             "read",
             serde_json::json!({"path": "a.rs"}),
         ));
     }
-    steps.push(rpi_ai::providers::faux::FauxStep::factory(move |ctx| {
+    steps.push(crate::llm::providers::faux::FauxStep::factory(move |ctx| {
         let tool_results: Vec<String> = ctx
             .messages
             .iter()
             .filter_map(|message| match message {
-                rpi_ai::types::Message::ToolResult(result) => Some(format!(
+                crate::llm::types::Message::ToolResult(result) => Some(format!(
                     "{}:{}",
                     result.tool_call_id,
-                    rpi_ai::types::Content::text_only(&result.content, "\n").len()
+                    crate::llm::types::Content::text_only(&result.content, "\n").len()
                 )),
                 _ => None,
             })
@@ -607,9 +607,9 @@ fn context_budget_trims_tool_loop_steps_within_one_turn() {
         if let Ok(mut slot) = seen_step.lock() {
             slot.push(tool_results);
         }
-        rpi_ai::providers::faux::faux_assistant_message(
+        crate::llm::providers::faux::faux_assistant_message(
             "TOOL LOOP DONE",
-            rpi_ai::types::StopReason::Stop,
+            crate::llm::types::StopReason::Stop,
         )
     }));
     script.set_responses(steps);
@@ -622,7 +622,7 @@ fn context_budget_trims_tool_loop_steps_within_one_turn() {
     let binding = RunBinding {
         provider,
         model,
-        thinking_level: rpi_ai::ThinkingLevel::Off,
+        thinking_level: crate::llm::ThinkingLevel::Off,
     };
     let (service, rx) = service_with(&paths, binding);
     let mut config = AppConfig::default();
@@ -693,8 +693,8 @@ fn context_budget_trims_tool_loop_steps_within_one_turn() {
 
 #[test]
 fn compact_session_summarizes_transcript_into_checkpoint_message() {
-    use rpi_ai::providers::faux::{faux_assistant_message, FauxStep};
-    use rpi_ai::types::Message;
+    use crate::llm::providers::faux::{faux_assistant_message, FauxStep};
+    use crate::llm::types::Message;
 
     let (paths, workspace) = temp_workspace("compact");
     let script = FauxScript::new();
@@ -716,14 +716,14 @@ fn compact_session_summarizes_transcript_into_checkpoint_message() {
             UserContent::Text(crate::prompt::wrap_user_query(question, false)),
             1,
         )));
-        let mut reply = rpi_ai::types::AssistantMessage::empty(
-            rpi_ai::Api::OpenaiCompletions,
+        let mut reply = crate::llm::types::AssistantMessage::empty(
+            crate::llm::Api::OpenaiCompletions,
             "faux",
             "faux-model",
             2,
         );
         reply.stop_reason = StopReason::Stop;
-        reply.content = vec![rpi_ai::types::Content::text("reply")];
+        reply.content = vec![crate::llm::types::Content::text("reply")];
         messages.push(AgentMessage::Assistant(Box::new(reply)));
     }
     service

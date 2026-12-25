@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rpi_ai::ThinkingLevel;
-use rpi_ai::ThinkingLevelMap;
+use crate::llm::ThinkingLevel;
+use crate::llm::ThinkingLevelMap;
 use serde::{Deserialize, Serialize};
 
 use crate::mode::WorkMode;
@@ -543,7 +543,7 @@ impl AppConfig {
                     thinking_levels: model.supported_thinking_levels(),
                     context_window: model.context_window,
                     max_tokens: model.max_tokens,
-                    replay_thinking: rpi_ai::model::prior_reasoning_is_replayed(&model),
+                    replay_thinking: crate::llm::model::prior_reasoning_is_replayed(&model),
                     ready,
                 }
             })
@@ -1044,10 +1044,10 @@ pub fn parse_context_window(text: &str) -> Result<Option<u64>, String> {
 
 /// Supported thinking levels derived from a stored model definition.
 fn model_definition_levels(def: &ModelDefinition) -> Vec<ThinkingLevel> {
-    let mut model = rpi_ai::Model::new(
+    let mut model = crate::llm::Model::new(
         def.id.clone(),
         def.id.clone(),
-        rpi_ai::Api::OpenaiCompletions,
+        crate::llm::Api::OpenaiCompletions,
         "",
         "",
     );
@@ -1331,7 +1331,7 @@ mod tests {
             .find(|info| info.key() == "gateway/vision")
             .unwrap();
         let resolved = config.resolve_with(Some(&vision.provider), Some(&vision.id)).unwrap();
-        assert!(resolved.model.input.contains(&rpi_ai::types::InputModality::Image));
+        assert!(resolved.model.input.contains(&crate::llm::types::InputModality::Image));
     }
 
     fn provider(id: &str, models: Vec<ProviderModelForm>) -> ProviderForm {

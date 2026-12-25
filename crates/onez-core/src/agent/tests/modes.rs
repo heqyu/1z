@@ -169,7 +169,7 @@ fn request_shape(mode: WorkMode, tag: &str) -> (Option<String>, Vec<String>, Opt
     let seen = Arc::new(Mutex::new(Vec::<(Option<String>, Vec<String>)>::new()));
     let seen_step = seen.clone();
     let script = FauxScript::new();
-    script.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
+    script.set_responses(vec![crate::llm::providers::faux::FauxStep::factory(
         move |ctx| {
             if let Ok(mut slot) = seen_step.lock() {
                 slot.push((
@@ -177,7 +177,7 @@ fn request_shape(mode: WorkMode, tag: &str) -> (Option<String>, Vec<String>, Opt
                     ctx.tools.iter().map(|tool| tool.name.clone()).collect(),
                 ));
             }
-            rpi_ai::providers::faux::faux_assistant_message("OK", StopReason::Stop)
+            crate::llm::providers::faux::faux_assistant_message("OK", StopReason::Stop)
         },
     )]);
     let (service, rx) = service_with(&paths, faux_binding(script));

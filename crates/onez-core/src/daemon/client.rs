@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use rpi_ai::types::ImageContent;
+use crate::llm::types::ImageContent;
 use crate::config::SessionModelConfig;
 use crate::mode::WorkMode;
 use crate::paths::AppPaths;

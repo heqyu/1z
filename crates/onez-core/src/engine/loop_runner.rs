@@ -15,10 +15,10 @@ use std::sync::Arc;
 use futures::future::{BoxFuture, FutureExt};
 use futures::stream::FuturesUnordered;
 use futures::StreamExt;
-use rpi_ai::types::{
+use crate::llm::types::{
     AssistantMessage, AssistantMessageEvent, Content, StopReason, ToolCall, ToolResultMessage,
 };
-use rpi_ai::validate_tool_arguments;
+use crate::llm::validate_tool_arguments;
 
 use super::error::AgentError;
 use super::events::{AgentEmitter, AgentEvent};
@@ -253,7 +253,7 @@ async fn stream_assistant_response(
     stream_fn: &AsyncStreamFn,
 ) -> Result<AssistantMessage, AgentError> {
     let llm_messages = (config.convert_to_llm)(context.messages.clone()).await;
-    let llm_context = rpi_ai::types::Context {
+    let llm_context = crate::llm::types::Context {
         system_prompt: if context.system_prompt.is_empty() {
             None
         } else {
@@ -315,7 +315,7 @@ async fn stream_assistant_response(
 }
 
 async fn terminal_message(
-    response: rpi_ai::AssistantMessageEventStream,
+    response: crate::llm::AssistantMessageEventStream,
 ) -> Result<AssistantMessage, AgentError> {
     response.result().await.map_err(|_| {
         AgentError::Provider("assistant-message event stream ended without a terminal event".into())

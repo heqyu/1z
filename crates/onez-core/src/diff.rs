@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rpi_ai::types::Tool;
+use crate::llm::types::Tool;
 use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, TextDiff};
 use tokio_util::sync::CancellationToken;

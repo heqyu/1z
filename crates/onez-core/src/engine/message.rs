@@ -1,6 +1,6 @@
 //! Transcript entries owned by the agent engine.
 
-use rpi_ai::types::{AssistantMessage, Content, Message, ToolResultMessage, UserMessage};
+use crate::llm::types::{AssistantMessage, Content, Message, ToolResultMessage, UserMessage};
 use serde::{Deserialize, Serialize};
 
 /// Transcript entry owned by the agent engine and persisted in session storage.

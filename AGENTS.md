@@ -36,7 +36,7 @@
 
 Release 构建使用默认 `target/release`。如果项目进程占用该目录中的产物，先强制结束对应进程，再在默认目录重试构建。
 
-Rust 1.88+。Cargo 路径依赖为 `../deps/pi-rust` 和 `../cpui`，先核对根 `Cargo.toml`。在仓库根目录按改动选择命令，依赖已缓存时可加 `--offline`。
+Rust 1.88+。Cargo 路径依赖为 `../cpui`，先核对根 `Cargo.toml`。在仓库根目录按改动选择命令，依赖已缓存时可加 `--offline`。
 
 ```sh
 cargo test --locked -p onez-core --lib daemon::

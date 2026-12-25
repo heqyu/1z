@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use rpi_ai::provider::{set_http_header, SimpleStreamOptions};
+use crate::llm::provider::{set_http_header, SimpleStreamOptions};
 
 /// Session-level identifier shared by all turns of one conversation.
 pub const CONVERSATION_ID_HEADER: &str = "X-Conversation-ID";

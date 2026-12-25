@@ -5,8 +5,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::engine::{AgentMessage, ConvertToLlm, CustomMessage};
-use rpi_ai::provider::{CacheRetention, SimpleStreamOptions};
-use rpi_ai::types::{Content, Context, Message, StopReason, UserContent, UserMessage};
+use crate::llm::provider::{CacheRetention, SimpleStreamOptions};
+use crate::llm::types::{Content, Context, Message, StopReason, UserContent, UserMessage};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::RunBinding;
@@ -882,7 +882,7 @@ pub fn fit_messages_to_budget_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rpi_ai::types::{Api, AssistantMessage, ToolCall, ToolCallType, ToolResultMessage, ToolResultRole};
+    use crate::llm::types::{Api, AssistantMessage, ToolCall, ToolCallType, ToolResultMessage, ToolResultRole};
 
     fn user(text: &str, ts: i64) -> AgentMessage {
         AgentMessage::User(UserMessage::new(UserContent::Text(text.into()), ts))
@@ -898,9 +898,6 @@ mod tests {
                 id: "call-1".into(),
                 name: "read".into(),
                 arguments: serde_json::json!({"path": "src/main.rs"}),
-                thought_signature: None,
-                namespace: None,
-                recorded: None,
             }),
         ];
         AgentMessage::Assistant(Box::new(message))
@@ -1082,7 +1079,6 @@ mod tests {
                 content: vec![Content::text("fn main() { panic!() }")],
                 details: None,
                 usage: None,
-                added_tool_names: Vec::new(),
                 is_error: true,
                 timestamp: 3,
             })),
@@ -1161,7 +1157,6 @@ mod tests {
             content: vec![Content::text(text)],
             details: None,
             usage: None,
-            added_tool_names: Vec::new(),
             is_error: false,
             timestamp: ts,
         }))
@@ -1171,8 +1166,8 @@ mod tests {
         let mut message = AssistantMessage::empty(Api::OpenaiCompletions, "p", "m", ts);
         message.stop_reason = StopReason::ToolUse;
         message.content = vec![
-            Content::Thinking(rpi_ai::types::ThinkingContent {
-                kind: rpi_ai::types::ThinkingContentType,
+            Content::Thinking(crate::llm::types::ThinkingContent {
+                kind: crate::llm::types::ThinkingContentType,
                 thinking: thinking.into(),
                 thinking_signature: None,
                 redacted: false,
@@ -1182,9 +1177,6 @@ mod tests {
                 id: call_id.into(),
                 name: "read".into(),
                 arguments: serde_json::json!({"path": "a.rs"}),
-                thought_signature: None,
-                namespace: None,
-                recorded: None,
             }),
         ];
         AgentMessage::Assistant(Box::new(message))

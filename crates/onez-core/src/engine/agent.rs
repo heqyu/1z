@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use rpi_ai::types::{AssistantMessage, ThinkingLevel, UserContent, UserMessage};
-use rpi_ai::Model;
+use crate::llm::types::{AssistantMessage, ThinkingLevel, UserContent, UserMessage};
+use crate::llm::Model;
 use tokio::sync::{broadcast, Notify};
 use tokio_util::sync::CancellationToken;
 

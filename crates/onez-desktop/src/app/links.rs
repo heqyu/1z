@@ -267,9 +267,9 @@ mod tests {
     #[test]
     fn web_urls_open_in_the_browser() {
         assert_eq!(
-            parse_markdown_link(&workspace(), "https://github.com/bigfish1913/pi-rust"),
+            parse_markdown_link(&workspace(), "https://github.com/bigfish1913/cpui"),
             Some(MarkdownLinkTarget::Url(
-                "https://github.com/bigfish1913/pi-rust".into()
+                "https://github.com/bigfish1913/cpui".into()
             ))
         );
         assert_eq!(

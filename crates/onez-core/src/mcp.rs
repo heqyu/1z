@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rpi_ai::types::{Schema, Tool};
+use crate::llm::types::{Schema, Tool};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -1910,7 +1910,6 @@ pub async fn connect_enabled_tools(
                 name: schema_name,
                 description,
                 parameters: Schema::new(info.input_schema),
-                constrained_sampling: None,
             };
             tools.push(Arc::new(McpTool {
                 schema,
@@ -1930,7 +1929,7 @@ mod tests {
     use std::time::Instant;
 
     use crate::engine::AgentMessage;
-    use rpi_ai::providers::faux::{FauxProvider, FauxScript};
+    use crate::llm::providers::faux::{FauxProvider, FauxScript};
 
     use crate::agent::{AgentService, RunBinding, RunRequest, UiEvent};
     use crate::AppPaths;
@@ -2327,7 +2326,7 @@ server.serve_forever()
         let binding = RunBinding {
             provider,
             model,
-            thinking_level: rpi_ai::ThinkingLevel::Off,
+            thinking_level: crate::llm::ThinkingLevel::Off,
         };
         let service = AgentService::with_resolver(
             paths,
@@ -2382,7 +2381,7 @@ server.serve_forever()
                         .content
                         .iter()
                         .filter_map(|block| match block {
-                            rpi_ai::types::Content::Text(text) => Some(text.text.as_str()),
+                            crate::llm::types::Content::Text(text) => Some(text.text.as_str()),
                             _ => None,
                         })
                         .collect::<Vec<_>>()
@@ -2408,7 +2407,7 @@ server.serve_forever()
             AgentMessage::Assistant(assistant)
                 if assistant.content.iter().any(|block| matches!(
                     block,
-                    rpi_ai::types::Content::Text(text) if text.text.contains("FINAL ANSWER")
+                    crate::llm::types::Content::Text(text) if text.text.contains("FINAL ANSWER")
                 ))
         )));
 

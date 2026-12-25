@@ -11,7 +11,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use image_webp::{ColorType as WebpColorType, EncoderParams, WebPEncoder};
-use rpi_ai::types::{Content, ImageContent, ImageContentType, UserContent};
+use crate::llm::types::{Content, ImageContent, ImageContentType, UserContent};
 
 /// 附件本地文件时的原始文件体积上限。
 pub const MAX_IMAGE_FILE_BYTES: u64 = 32 * 1024 * 1024;

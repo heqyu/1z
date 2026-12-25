@@ -2,7 +2,7 @@
 //! recorded by the daemon into one summary for the UI.
 
 use crate::engine::AgentMessage;
-use rpi_ai::types::Content;
+use crate::llm::types::Content;
 
 use crate::session::{Session, SessionTrace, TraceEvent};
 use crate::util;
@@ -546,7 +546,7 @@ pub fn format_output_tps(tps: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rpi_ai::types::{
+    use crate::llm::types::{
         Api, AssistantMessage, StopReason, ToolCall, ToolCallType, ToolResultMessage,
         ToolResultRole, Usage, UserContent, UserMessage,
     };
@@ -575,9 +575,6 @@ mod tests {
                 id: "call-1".into(),
                 name: "read".into(),
                 arguments: serde_json::json!({"path": "a.rs"}),
-                thought_signature: None,
-                namespace: None,
-                recorded: None,
             }));
         }
         AgentMessage::Assistant(Box::new(message))
@@ -598,7 +595,6 @@ mod tests {
                 content: vec![Content::text("err")],
                 details: None,
                 usage: None,
-                added_tool_names: Vec::new(),
                 is_error: true,
                 timestamp: 3_000,
             })),
@@ -700,7 +696,6 @@ mod tests {
                     total_tokens: 360,
                     ..Usage::zero()
                 }),
-                added_tool_names: Vec::new(),
                 is_error: false,
                 timestamp: 3_000,
             })),
@@ -753,7 +748,6 @@ mod tests {
                 content: vec![Content::text("file body")],
                 details: None,
                 usage: None,
-                added_tool_names: Vec::new(),
                 is_error: false,
                 timestamp: 3_000,
             })),

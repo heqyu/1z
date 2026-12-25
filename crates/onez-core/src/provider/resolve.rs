@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use rpi_ai::event_stream::create_assistant_message_event_stream;
-use rpi_ai::providers::anthropic::AnthropicProvider;
-use rpi_ai::providers::openai_completions::OpenAiCompletionsProvider;
-use rpi_ai::providers::openai_responses::OpenAiResponsesProvider;
-use rpi_ai::types::{AssistantMessage, ErrorReason, StopReason};
-use rpi_ai::{
+use crate::llm::event_stream::create_assistant_message_event_stream;
+use crate::llm::providers::anthropic::AnthropicProvider;
+use crate::llm::providers::openai_completions::OpenAiCompletionsProvider;
+use crate::llm::providers::openai_responses::OpenAiResponsesProvider;
+use crate::llm::types::{AssistantMessage, ErrorReason, StopReason};
+use crate::llm::{
     Api, AssistantMessageEvent, AssistantMessageEventStream, Context, Model, Provider,
     SimpleStreamOptions, ThinkingLevel,
 };
@@ -527,13 +527,13 @@ fn build_http_client(
             "http://proxy-validation.invalid",
             "https://proxy-validation.invalid",
         ] {
-            rpi_ai::http::resolve_http_proxy_url_for_target(target, Some(&policy))
+            crate::llm::http::resolve_http_proxy_url_for_target(target, Some(&policy))
                 .map_err(|_| ResolveError::HttpConfiguration)?;
         }
     }
     let fallback = default_base_url(api);
     if models.is_empty() {
-        rpi_ai::http::resolve_http_proxy_url_for_target(fallback, Some(&env))
+        crate::llm::http::resolve_http_proxy_url_for_target(fallback, Some(&env))
             .map_err(|_| ResolveError::HttpConfiguration)?;
     }
     for model in models {
@@ -542,17 +542,17 @@ fn build_http_client(
         } else {
             model.base_url.as_str()
         };
-        rpi_ai::http::resolve_http_proxy_url_for_target(target, Some(&env))
+        crate::llm::http::resolve_http_proxy_url_for_target(target, Some(&env))
             .map_err(|_| ResolveError::HttpConfiguration)?;
     }
     let mut builder = builder.proxy(reqwest::Proxy::custom(move |url| {
-        rpi_ai::http::resolve_http_proxy_url_for_target(url.as_str(), Some(&env))
+        crate::llm::http::resolve_http_proxy_url_for_target(url.as_str(), Some(&env))
             .ok()
             .flatten()
     }));
     let timeout = settings
         .http_idle_timeout_ms
-        .unwrap_or(rpi_ai::http::DEFAULT_HTTP_IDLE_TIMEOUT_MS);
+        .unwrap_or(crate::llm::http::DEFAULT_HTTP_IDLE_TIMEOUT_MS);
     builder = builder.pool_idle_timeout(if timeout > 0 {
         Some(std::time::Duration::from_millis(timeout as u64))
     } else {

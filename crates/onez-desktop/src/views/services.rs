@@ -585,7 +585,7 @@ impl OnezApp {
         let t = ui.theme();
         settings_card(ui, &t, "关于", |ui| {
             setting_row(ui, &t, "版本与内核", "1z 桌面智能体 IDE", |ui| {
-                ui.text(format!("1z v{} · pi-rust · CPUI", theme::APP_VERSION))
+                ui.text(format!("1z v{} · CPUI", theme::APP_VERSION))
                     .text_sm()
                     .muted();
             });

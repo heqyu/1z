@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rpi_ai::types::{Schema, Tool};
+use crate::llm::types::{Schema, Tool};
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -131,7 +131,6 @@ pub fn create_bash_tool(
             "required": ["command"],
             "additionalProperties": false
         })),
-        constrained_sampling: None,
     };
     Arc::new(BashTool {
         schema,

@@ -1,6 +1,6 @@
-# 1z · 桌面智能体 IDE（pi-rust × CPUI）
+# 1z · 桌面智能体 IDE（原生运行时 × CPUI）
 
-1z 是一个用 Rust 编写的原生桌面编码智能体应用：内核中的模型目录、执行引擎与全部内置工具均为自研，仅剩底层协议层使用 [pi-rust](https://github.com/bigfish1913/pi-rust)（`rpi-ai`），界面使用 [CPUI](../cpui)（纯 CPU 渲染的立即模式原生 UI 框架，无 WebView、无 GPU 依赖）。界面与交互向 CodeBuddy / Cursor / 反重力等主流 Agent IDE 对齐，并针对「快」做了取舍：按帧差量重绘、后台 Tokio 运行时流式推送，空闲时不占 CPU。
+1z 是一个用 Rust 编写的原生桌面编码智能体应用：模型协议层、执行引擎与全部内置工具均为自研，界面使用 [CPUI](../cpui)（纯 CPU 渲染的立即模式原生 UI 框架，无 WebView、无 GPU 依赖）。界面与交互向 CodeBuddy / Cursor / 反重力等主流 Agent IDE 对齐，并针对「快」做了取舍：按帧差量重绘、后台 Tokio 运行时流式推送，空闲时不占 CPU。
 
 ![欢迎页](docs/screenshots/01_welcome_light.png)
 
@@ -47,7 +47,7 @@
 - **任务预设（Easy / Middle / High）**：侧栏新建任务区拆成三个预设按钮，分别应用不同的模型、上下文预算与思考强度，并直接开始新任务。预设保存在用户设置 `~/.1z/config.json` 的 `presets` 字段（`easy` / `middle` / `high` 各自可填 `model`、`context_window`、`thinking_level`，可在设置页用「打开设置文件」编辑，重启后生效）；未填写的字段按档位从当前模型推导（Easy 轻量上下文/低思考，Middle 中等预算，High 模型完整上下文/最高思考），悬停按钮可查看当前生效的模型 · 上下文 · 思考强度。
 - **流式对话（默认折叠执行与思考过程）**：每轮回复只直接展示**正式回答**；思考内容、中间说明与工具调用都收在回答上方的一行状态条里（`执行中 12s` / `已完成 43s` / `已停止` / `执行失败`，运行时带旋转指示并每 0.5s 刷新计时；折叠时状态条下方还保留一行当前动作，显示正在执行的工具与参数摘要；思考阶段直接滚动展示最新的实际思考文本，生成阶段显示 `正在生成回复…`，等待/重试时显示 `正在等待模型响应…` / `请求失败，等待重试…`）。点击状态条即可**展开查看过程**：该轮的思考与终端/工具调用按时间顺序各自折叠成一行（图标 +「深度思考」或工具标题/命令摘要 + 状态 + 展开箭头，中间说明按位置直接展示）；点击单行单独展开，查看这条的思考内容或参数与原始输出（失败输出标红，过长自动截断/在限定高度内滚动），再次点击收起该行；收起整轮会重置内部折叠状态。**展示过程选项**（输入框下方「展示过程」按钮或「设置 → 通用」开关，持久化到 `config.show_process`）：开启后运行中的回合自动展开为上述完整过程视图，完成后自动折叠回状态条（运行中手动收起也会在完成后保持折叠）。**对话区 Sticky Scroll**：进程展开时，滚动长对话会将该回合的过程状态条吸顶固定在对话区顶部，点击吸顶状态条可以收起过程；过程处于折叠状态时不会吸顶。回答下方提供复制、重新生成（从该提问分叉重试）、分叉等图标按钮，右侧显示本轮 Tokens 合计（K / M 单位）与相对时间。自研 Markdown 渲染器（`onez-core::markdown` + `onez-desktop::markdown_view`）支持标题（克制的字号层级）、段落、粗体 / 斜体、链接（可点击：文件链接用「设置 → 通用」里配置的外部编辑器打开，相对路径按工作区解析，并把 `#L12` / `#L12C5` / `#L12-L30` 或 `:12` / `:12:5` / `:10-20` 位置传给编辑器——Winc / Sublime / Zed 直接吃 `path:line[:column]`，VS Code 系加 `-g`，vim / emacs 用 `+行号`，不认识的编辑器只开文件；模板里也可写 `{line}` / `{column}` / `{end_line}` / `{goto}` 自己拼；`http(s):` / `mailto:` 链接交给系统浏览器，文件不存在时给出提示）、圆角行内代码、有序 / 无序列表、引用、分割线、Markdown 表格（表头底色、列对齐、按内容分配列宽）以及带语言标签、复制按钮与等宽排版的围栏代码块；错误信息直观展示。
 - **运行中的 Steer 追加与停止**：
-  - **直接追加（Steer），不中断输出**：运行中在输入框输入内容后按 `Enter`（或点击「发送」），直接调用 pi-rust `Agent::steer` 注入当前回合；前端立即在流式回复下方以「待注入」用户气泡展示，当前回复或工具批次结束后、下一次模型请求前由 agent 自动注入并转为正式记录（不会重复显示，支持连续发送多条并按顺序注入）。
+  - **直接追加（Steer），不中断输出**：运行中在输入框输入内容后按 `Enter`（或点击「发送」），直接写入运行中的 Agent 队列注入当前回合；前端立即在流式回复下方以「待注入」用户气泡展示，当前回复或工具批次结束后、下一次模型请求前由 agent 自动注入并转为正式记录（不会重复显示，支持连续发送多条并按顺序注入）。
   - **停止生成**：`Esc` 或「停止」按钮，中止当前输出并丢弃尚未注入的 steer 消息。
 - **历史提问**：输入框工具栏的时钟按钮打开「历史提问 (N)」浮层，按时间顺序列出当前会话的全部用户提问（含图片消息的图片数量标记）；顶部搜索框可按关键字过滤，当前提问高亮显示；点击任意条目，对话区自动滚动回对应的用户消息。
 - **消息操作与分叉**：用户消息下方提供「复制」「修改」——复制完整文本；修改会把这条消息载入输入框（发送后从该消息处创建新分支并重新发送，原会话保持不变）。AI 回复下方提供复制回答、重新生成与「分叉」——点击「分叉」会保留截止到该条回复的全部对话并创建新分支（标题带「· 分叉」，记录 `parent_id`）。
@@ -57,7 +57,7 @@
   - 项目级：`<workspace>/.agents/skills`；用户级：`~/.agents/skills`。同名时项目级覆盖用户级。技能目录与 `SKILL.md` 可以是符号链接 / 目录联接（例如共享插件目录中的技能包），扫描时会跟随链接加载。
   - 「技能」页通过目录链接复用已有技能文件夹：点击「添加技能」、「链接项目技能」或「链接用户技能」会弹出系统文件夹选择框，选择技能目录（直接包含 `SKILL.md`，或包含多个技能文件夹的父目录）后在对应的 `<workspace>/.agents/skills` / `~/.agents/skills` 下创建目录链接（Unix 符号链接；Windows 优先符号链接，无开发者模式权限时自动回退为目录联接 junction）。页面是左右两栏：左侧按项目 / 用户列出紧凑技能名，可搜索并按范围筛选，每行可开关该技能是否进入当前会话的系统提示词；右侧展示描述、`SKILL.md` 正文、调用方式和路径。链接后源目录与 1z 共用同一份文件，在任一处修改都会即时同步；详情显示「已链接」标签与 `链接路径 → 源目录`，编辑会直接写回源目录中的 `SKILL.md`，删除只移除链接、不会删除源目录。名称冲突或目标已存在时拒绝覆盖；重复链接同一源目录会提示已存在。不再提供手动新建空白技能的表单入口（仍可编辑现有技能）。
   - 用户级内置模板技能 `session-lookup`（`templates/user/.agents/skills/session-lookup`，复制或链接到 `~/.agents/skills` 后即可使用）：根据对话 ID（侧栏右键「复制对话 ID」获得）只读查询 `~/.1z/sessions.db` / `1Z_HOME/sessions.db`，梳理其他对话聊了什么、得出了什么结论与遗留事项；附带只读脚本 `scripts/query_session.py`（支持 `--list`、`--last-turns`、`--include-tools`、`--include-thinking`、`--max-chars` 等参数）。
-  - 在输入框键入 `/` 会在输入框上方浮出分组补全面板（覆盖在对话区域之上，不挤压对话区）：按「最近使用」（最近调用过的技能，按 `recent_skills` 持久化）与「Skills」分组展示，每行包含 `/` 图标、固定宽度技能名与单行截断描述，默认预览 4 个并提供「显示更多 Skills 还有 N 个 Skills」；点击后展开全部技能并变为限定高度的可滚动区域；`↑` `↓` 选择，`Enter`/`Tab` 接受，鼠标点击也可；发送时自动展开为 pi-rust 风格的 `<skill>` 调用块。
+  - 在输入框键入 `/` 会在输入框上方浮出分组补全面板（覆盖在对话区域之上，不挤压对话区）：按「最近使用」（最近调用过的技能，按 `recent_skills` 持久化）与「Skills」分组展示，每行包含 `/` 图标、固定宽度技能名与单行截断描述，默认预览 4 个并提供「显示更多 Skills 还有 N 个 Skills」；点击后展开全部技能并变为限定高度的可滚动区域；`↑` `↓` 选择，`Enter`/`Tab` 接受，鼠标点击也可；发送时自动展开为 `<skill>` 调用块。
 - **记忆（Memory，CodeBuddy「Code Body」格式，用户级 + 项目级）**：
   - 存储结构对齐 CodeBuddy 记忆系统，但工程记忆保存在工程目录内：用户级 `~/.1z/memory/`、项目级 `<workspace>/.1z/memory/`（不使用 `~/.codebuddy/projects/<project-key>/memory/`）。每个目录包含 `MEMORY.md` 索引（每行 `- [Title](file.md) — description`）以及带 `name` / `description` / `type` frontmatter 的 `*.md` 主题文件；`MEMORY.md` 中不指向主题文件的其它行原样保留。
   - 系统提示词只说明存在持久记忆系统并要求智能体遵循它，同时注入两级 `MEMORY.md` 索引作为按需加载入口（总长度上限 8000 字符，超出部分截断并提示用 `memory_list` / `memory_read` 浏览），避免常驻上下文随记忆增多而膨胀。
@@ -84,7 +84,7 @@
 
 ## 快速开始
 
-需要 Rust 1.88+。Workspace 通过路径依赖引用 `../deps/pi-rust/` 和 `../cpui/`。目录布局及隔离运行方法见[接续开发指南](docs/development.md)。
+需要 Rust 1.88+。Workspace 通过路径依赖引用 `../cpui/`。目录布局及隔离运行方法见[接续开发指南](docs/development.md)。
 
 ```bash
 # 在 E:\aigc\1z 下：一次构建桌面端、守护进程与 CLI
@@ -252,7 +252,7 @@ onez-desktop（OnezApp）或 1z-cli
 ```
 
 - **独立后台进程**：运行、待注入消息和对话落盘全部在 `1z-daemon` 内完成。前端关闭/重建后，daemon 中的 run 继续执行；重开前端时通过 `Subscribe` 获取 `DaemonSnapshot`（运行中的 streaming 回复、工具状态、待注入 steer 消息与活跃会话的最新记录）。`~/.1z/daemon.json` 保存端口与 token，供多个前端/CLI 复用同一 daemon；单实例锁防止重复启动。「设置 → 后台服务」显示守护进程状态（PID / 端口）并提供「重启后台服务」按钮：确认后等待旧进程优雅退出，拉起新的 `1z-daemon` 并自动重新连接、恢复已保存的会话与运行快照（重启会中断正在运行的任务）。
-- **Steer 追加与停止**：运行中发送消息统一走 `AgentService::steer_message`（对应 daemon `SteerMessage` RPC），直接写入 pi-rust 的 `Agent::steer` 队列，并由 `agent/queue.rs` 的 `QueueState` 兜底覆盖「Agent 尚未构建」「`agent_loop` 刚结束尚未清空句柄」两个竞态窗口，确保任何时机发送的 steer 既不丢失也不重复；前端在收到 `UiEvent::Steered` 时立即在流式回复下方渲染「待注入」气泡，待 agent 实际注入发出 `MessageEnd(User)` 后无缝转为正式消息。「停止」调用 `Agent::abort()` 中止当前回复并以 `StopReason::Aborted` 写入历史，同时丢弃尚未注入的 steer；下一次请求只发送成对的工具调用和结果，旧会话遇到工具配对错误也可在原会话继续。
+- **Steer 追加与停止**：运行中发送消息统一走 `AgentService::steer_message`（对应 daemon `SteerMessage` RPC），直接写入运行中 Agent 的 steer 队列，并由 `agent/queue.rs` 的 `QueueState` 兜底覆盖「Agent 尚未构建」「`agent_loop` 刚结束尚未清空句柄」两个竞态窗口，确保任何时机发送的 steer 既不丢失也不重复；前端在收到 `UiEvent::Steered` 时立即在流式回复下方渲染「待注入」气泡，待 agent 实际注入发出 `MessageEnd(User)` 后无缝转为正式消息。「停止」调用 `Agent::abort()` 中止当前回复并以 `StopReason::Aborted` 写入历史，同时丢弃尚未注入的 steer；下一次请求只发送成对的工具调用和结果，旧会话遇到工具配对错误也可在原会话继续。
 - **Fork**：daemon 的 `ForkSession` RPC 由 `SessionStore::fork_before_user` / `fork_at_assistant` / `fork_edited_user` 在 SQLite 中复制 `session_messages` 映射引用并共享消息 payload（不复制历史正文），生成新 id、`parent_id` 指向源会话；前端切换会话后直接以这段历史启动新运行。
 - **斜杠指令**：`SetSessionGoal` RPC 持久化 `Session.goal` 并更新运行中句柄；`run_loop` 在本轮正常结束、目标仍是本轮注入的那一个时，在 `RunFinished` 之前发出 `SessionGoalCleared`，daemon 协调线程据此清空 `Session.goal` 并落盘、广播给订阅端（中止或出错的运行不清理）；`CompactSession` RPC 在 `AgentService` 后台任务中调用当前模型生成摘要，通过 `Compacted` 事件让协调线程把摘要标记追加到会话记录并广播给订阅端。Agent 的 `convert_to_llm`（`compact::project_to_provider`）按最新的 `compactionSummary` 投影摘要、标记保留的原始轮次和新消息。SQLite 仍只追加一条摘要标记，保留的问答复用已有消息。
 - **上下文预算**：`Session.model_config.context_window_by_model` 保存每个会话内各模型（`provider/model`）选择的上下文预算（未打开会话时为全局 `AppConfig.context_window_by_model`），`effective_context_window` 按 `[32K, 模型配置窗口]` 封顶，`context_window_presets` 生成如 1M → 300K / 600K / 1M 的档位；前端工具栏滑杆与设置页共用 `SessionModelConfig::set_context_window` 并通过 `SetSessionModelConfig` RPC 写入会话记录（`sessions.model_config`），运行中的 daemon 也会收到同一份会话配置供下一轮使用。`run_loop` 每轮以会话的模型配置覆盖全局配置后再解析模型，并用 `estimate_static_overhead_tokens` 估算系统提示词 / 工具定义，再调用 `compact::fit_messages_to_budget` 从模型请求中丢弃最早的完整轮次以适配预算；Agent 只运行裁剪后的历史，本轮新增消息再拼回完整可见历史，因此会话文件、界面与轨迹统计均不丢消息。该机制完全在客户端完成，不依赖模型 API 提供上下文参数，也不改变模型计费。
@@ -272,7 +272,7 @@ cargo run -p onez-desktop --example screenshots -- target/screenshots   # 离屏
 
 测试覆盖要点：
 
-- `onez-core`：`onez-core` 全部单元测试（含 `/goal`、`/compact` 指令解析、摘要提示词与投影、会话目标注入提示词、保留可见历史的同时仅向模型投影最近摘要及之后的上下文、压缩后上下文估算（CJK 感知且计入系统提示词 / 工具开销）、按模型上下文预算档位与封顶持久化、按会话模型配置隔离与持久化（模型 / 思考强度 / 上下文预算）、按预算裁剪模型请求且保留摘要锚点与最近轮次、图片附件归一化 / 预览 PNG / 带图片用户消息 Blocks、服务商表单「图片」勾选持久化为 `input: ["text","image"]`、技能文件夹目录链接（单技能 / 多技能父目录、重复链接、冲突拒绝、编辑写回源文件、读取源文件更新、删除仅移除链接）），以及基于 pi-rust `faux` 提供者的端到端运行服务测试——正常对话、运行中直接 Steer 注入当前轮（含工具批次后注入、多条顺序注入与模型解析期间注入）、`abort` 停止并丢弃待注入消息（含工具参数流式中断后同会话续聊）、解析失败上报 `RunFailed`、上下文预算裁剪模型请求时可见历史仍完整保留、提示词图片与 `read` 工具读取图片后的图片附件均进入模型上下文、`/compact` 生成摘要消息且运行中拒绝压缩；会话自己的模型配置在运行时覆盖全局配置；daemon 协议往返、客户端全部断开后后台跑完并落盘（含 `StartRun` 携带图片落盘）、运行中重连拿到 live snapshot、外部 `1z-daemon` 进程重启（`onez-daemon/tests/restart.rs`：新 PID / 新端口、旧进程退出）；CodeBuddy MCP 配置复用（路径优先级、JSONC 解析、`disabled`、未知传输标记）及 stdio / Streamable HTTP / 旧版 SSE 三种传输的握手、`tools/list`、`tools/call`（含自定义 headers、会话头与 SSE 响应）与运行中按会话禁用（需本机 Python 启动假 MCP 服务，缺失时跳过）；`fastsh` 工具测试（本机安装 fastsh 时执行）覆盖内置命令与工作目录、非零退出码、超时与取消。
+- `onez-core`：`onez-core` 全部单元测试（含 `/goal`、`/compact` 指令解析、摘要提示词与投影、会话目标注入提示词、保留可见历史的同时仅向模型投影最近摘要及之后的上下文、压缩后上下文估算（CJK 感知且计入系统提示词 / 工具开销）、按模型上下文预算档位与封顶持久化、按会话模型配置隔离与持久化（模型 / 思考强度 / 上下文预算）、按预算裁剪模型请求且保留摘要锚点与最近轮次、图片附件归一化 / 预览 PNG / 带图片用户消息 Blocks、服务商表单「图片」勾选持久化为 `input: ["text","image"]`、技能文件夹目录链接（单技能 / 多技能父目录、重复链接、冲突拒绝、编辑写回源文件、读取源文件更新、删除仅移除链接）），以及基于 `faux` 提供者的端到端运行服务测试——正常对话、运行中直接 Steer 注入当前轮（含工具批次后注入、多条顺序注入与模型解析期间注入）、`abort` 停止并丢弃待注入消息（含工具参数流式中断后同会话续聊）、解析失败上报 `RunFailed`、上下文预算裁剪模型请求时可见历史仍完整保留、提示词图片与 `read` 工具读取图片后的图片附件均进入模型上下文、`/compact` 生成摘要消息且运行中拒绝压缩；会话自己的模型配置在运行时覆盖全局配置；daemon 协议往返、客户端全部断开后后台跑完并落盘（含 `StartRun` 携带图片落盘）、运行中重连拿到 live snapshot、外部 `1z-daemon` 进程重启（`onez-daemon/tests/restart.rs`：新 PID / 新端口、旧进程退出）；CodeBuddy MCP 配置复用（路径优先级、JSONC 解析、`disabled`、未知传输标记）及 stdio / Streamable HTTP / 旧版 SSE 三种传输的握手、`tools/list`、`tools/call`（含自定义 headers、会话头与 SSE 响应）与运行中按会话禁用（需本机 Python 启动假 MCP 服务，缺失时跳过）；`fastsh` 工具测试（本机安装 fastsh 时执行）覆盖内置命令与工作目录、非零退出码、超时与取消。
 - 工作模式：模式 ID 与序列化、对话开始后锁定规则、职责文件优先于设置、`ModeState` 紧凑序列化（`onez-core/src/mode.rs`）；三种模式的提示词组装与模板覆盖（`prompt.rs`）；影子仓库隔离、排除模式、回退还原与用户仓库不受影响（`checkpoint.rs`）；模式工具集与请求形状（`agent/tests/modes.rs`）；桌面端 `tests/modes.rs` 与 `tests/interaction.rs` 覆盖模式锁定、回退入口条件与设置页 / 配置面板 / PTC 变更 / 回退对话框的离屏渲染。
 - `onez-desktop/tests/state.rs`：启动恢复工作区与会话、技能优先级、记忆与指令、`/` 补全、Fork、模型选择与按模型思考强度持久化、按会话隔离模型配置（A 会话修改不影响 B 会话且重启恢复）、删除会话。
 - `onez-desktop/tests/interaction.rs`：通过 CPUI 测试台真实点击/输入——`Enter` 发送与 `Shift+Enter` 换行、`/` 补全接受并发送、用户消息「复制」「修改」与 AI 回复「分叉」、运行中直接 Steer 追加消息（单条与连续多条、待注入气泡无缝转正）与「停止」按钮流程（使用 `faux` 提供者的慢速流式脚本）、右侧会话级 MCP 开关持久化、设置页读取 CodeBuddy MCP 配置与「配置 MCP」入口、折叠过程与单行展开（含 `read` 工具图片预览）、模型思考强度菜单（只列模型声明档位）与上下文进度显示、输入框「上下文」滑杆调整按模型预算（进度百分比更新、持久化、选回上限清除覆盖）、「添加图片」打开图片选择框 / 附件缩略图与移除 / 纯图片发送并显示在转录与落盘 / 回显用户图片气泡、服务商弹窗勾选「图片」保存 `input` 含 `image`、技能页添加按钮弹出系统文件夹选择框（用户 / 项目作用域）、链接已有技能文件夹后显示「已链接」、源文件修改同步并仅移除链接、右侧「轨迹」标签页的汇总指标与逐轮查看（默认展开最新轮次、点击第 N 轮切换、展开消息行查看完整内容、切换到「事件」时间线查看模型响应与工具执行耗时）、被终止运行遗留的不完整会话在重启后自动修复为「已停止」并显示中断说明、设置页「后台服务」的重启确认与重新连接、`/goal` 设置/展示/清除目标、`/compact` 压缩后保留历史并追加摘要卡片、压缩后继续对话与二次压缩。
@@ -294,5 +294,4 @@ cargo run -p onez-desktop --example screenshots -- target/screenshots   # 离屏
 ## 许可与致谢
 
 - 本项目：MIT。
-- [pi-rust](https://github.com/bigfish1913/pi-rust)：MIT，提供 `rpi-ai` 及技能 / 系统提示词的设计参考。
 - [CPUI](../cpui)：Apache-2.0，原生 CPU 渲染 UI 框架与测试台。

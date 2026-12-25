@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rpi_ai::types::{Schema, Tool};
+use crate::llm::types::{Schema, Tool};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
@@ -79,7 +79,6 @@ pub fn create_edit_tool(env: Arc<WorkspaceEnv>) -> Arc<dyn AgentTool> {
             "required": ["path", "edits"],
             "additionalProperties": false
         })),
-        constrained_sampling: None,
     };
     Arc::new(EditTool { schema, env })
 }

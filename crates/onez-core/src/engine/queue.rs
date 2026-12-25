@@ -53,7 +53,7 @@ impl PendingMessageQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rpi_ai::types::UserMessage;
+    use crate::llm::types::UserMessage;
 
     fn user(text: &str) -> AgentMessage {
         AgentMessage::User(UserMessage::new(text, 0))

@@ -83,22 +83,22 @@ fn steered_message_is_injected_before_the_next_model_request() {
     let seen_next = seen.clone();
     let script = FauxScript::new().with_tokens_per_second(30.0);
     script.set_responses(vec![
-        rpi_ai::providers::faux::FauxStep::message(
-            rpi_ai::providers::faux::faux_assistant_message(
+        crate::llm::providers::faux::FauxStep::message(
+            crate::llm::providers::faux::faux_assistant_message(
                 vec![
-                    rpi_ai::providers::faux::FauxBlock::text("reading the file ".repeat(12)),
-                    rpi_ai::providers::faux::FauxBlock::tool_call(
+                    crate::llm::providers::faux::FauxBlock::text("reading the file ".repeat(12)),
+                    crate::llm::providers::faux::FauxBlock::tool_call(
                         "read",
                         serde_json::json!({"path": "README.md"}),
                     ),
                 ],
-                rpi_ai::types::StopReason::ToolUse,
+                crate::llm::types::StopReason::ToolUse,
             ),
         ),
-        rpi_ai::providers::faux::FauxStep::factory(move |ctx| {
+        crate::llm::providers::faux::FauxStep::factory(move |ctx| {
             let injected = ctx.messages.iter().any(|message| match message {
-                rpi_ai::types::Message::User(user) => match &user.content {
-                    rpi_ai::types::UserContent::Text(text) => {
+                crate::llm::types::Message::User(user) => match &user.content {
+                    crate::llm::types::UserContent::Text(text) => {
                         text.contains("<user_query kind=\"steer\">\nsteer after tool\n</user_query>")
                     }
                     _ => false,
@@ -108,9 +108,9 @@ fn steered_message_is_injected_before_the_next_model_request() {
             if let Ok(mut slot) = seen_next.lock() {
                 *slot = injected;
             }
-            rpi_ai::providers::faux::faux_assistant_message(
+            crate::llm::providers::faux::faux_assistant_message(
                 "STEERED AFTER TOOL",
-                rpi_ai::types::StopReason::Stop,
+                crate::llm::types::StopReason::Stop,
             )
         }),
     ]);
@@ -242,14 +242,14 @@ fn steer_during_model_resolution_is_forwarded_once_agent_is_ready() {
                 .unwrap();
             let seen_both_step = seen_both_resolver.clone();
             let script = FauxScript::new();
-            script.set_responses(vec![rpi_ai::providers::faux::FauxStep::factory(
+            script.set_responses(vec![crate::llm::providers::faux::FauxStep::factory(
                 move |ctx| {
                     let user_texts: Vec<String> = ctx
                         .messages
                         .iter()
                         .filter_map(|message| match message {
-                            rpi_ai::types::Message::User(user) => match &user.content {
-                                rpi_ai::types::UserContent::Text(text) => Some(text.clone()),
+                            crate::llm::types::Message::User(user) => match &user.content {
+                                crate::llm::types::UserContent::Text(text) => Some(text.clone()),
                                 _ => None,
                             },
                             _ => None,
@@ -264,9 +264,9 @@ fn steer_during_model_resolution_is_forwarded_once_agent_is_ready() {
                             *slot = true;
                         }
                     }
-                    rpi_ai::providers::faux::faux_assistant_message(
+                    crate::llm::providers::faux::faux_assistant_message(
                         "COMBINED REPLY",
-                        rpi_ai::types::StopReason::Stop,
+                        crate::llm::types::StopReason::Stop,
                     )
                 },
             )]);
@@ -306,8 +306,8 @@ fn steer_during_model_resolution_is_forwarded_once_agent_is_ready() {
 
 #[test]
 fn abort_during_tool_arguments_then_resume_in_the_same_session() {
-    use rpi_ai::providers::faux::{faux_assistant_message, FauxStep};
-    use rpi_ai::{Content, Message};
+    use crate::llm::providers::faux::{faux_assistant_message, FauxStep};
+    use crate::llm::{Content, Message};
 
     let (paths, workspace) = temp_workspace("abort-tool");
     let script = FauxScript::new().with_tokens_per_second(40.0);

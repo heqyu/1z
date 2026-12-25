@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
-use rpi_ai::model::{
+use crate::llm::model::{
     AnthropicMessagesCompat, OpenaiCompletionsCompat, OpenaiResponsesCompat,
     StreamingProtocolCompat,
 };
-use rpi_ai::{Api, InputModality, Model, ModelCost, ThinkingLevel, ThinkingLevelMap};
+use crate::llm::{Api, InputModality, Model, ModelCost, ThinkingLevel, ThinkingLevelMap};
 use serde::{Deserialize, Serialize};
 
 use super::values::{resolve_headers, ValueSource};

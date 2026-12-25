@@ -2,7 +2,7 @@
 
 use super::{AgentService, UiEvent};
 use crate::engine::AgentMessage;
-use rpi_ai::types::{UserContent, UserMessage};
+use crate::llm::types::{UserContent, UserMessage};
 use std::collections::VecDeque;
 
 #[derive(Debug, Default)]

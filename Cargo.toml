@@ -1,8 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/onez-core", "crates/onez-daemon", "crates/onez-desktop", "crates/onez-cli"]
-# `pi-rust` is its own workspace, consumed here through path dependencies.
-# Shared across worktrees at ../deps/pi-rust so deleting a worktree never removes it.
 
 [workspace.package]
 version = "0.1.0"
@@ -11,8 +9,6 @@ license = "MIT"
 rust-version = "1.88"
 
 [workspace.dependencies]
-# pi-rust：仅剩已原生化的模型与协议层留待后续阶段替换。
-rpi-ai = { path = "../deps/pi-rust/crates/rpi-ai" }
 # Local CPUI checkout used as the native UI framework.
 cpui = { path = "../cpui/crates/cpui" }
 cpui-render = { path = "../cpui/crates/cpui-render" }
@@ -21,7 +17,7 @@ cpui-test = { path = "../cpui/crates/cpui-test" }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "process", "io-util", "fs"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 async-trait = "0.1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1" }
 indexmap = { version = "2", features = ["serde"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -37,6 +33,8 @@ encoding_rs = "0.8"
 codepage = "0.1"
 memchr = "2"
 unicode-normalization = "0.1"
+bytes = "1"
+jsonschema = "0.18"
 
 [profile.dev]
 debug = "line-tables-only"

@@ -21,7 +21,7 @@ use onez_core::paths::display_path;
 use onez_core::{ModeState, WorkMode};
 
 mod onez_ai_types {
-    pub use rpi_ai::types::*;
+    pub use onez_core::llm::types::*;
 }
 mod onez_agent_msg {
     pub use onez_core::types::AgentMessage;
@@ -61,9 +61,6 @@ fn tool_call(id: &str, name: &str, arguments: serde_json::Value) -> Content {
         id: id.to_string(),
         name: name.to_string(),
         arguments,
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     })
 }
 
@@ -75,7 +72,6 @@ fn tool_result(id: &str, name: &str, text: &str, is_error: bool, ts: i64) -> Age
         content: vec![Content::text(text)],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error,
         timestamp: ts,
     }))
@@ -180,7 +176,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     write_file(
         &project.join(".1z/memory/MEMORY.md"),
-        "- [UI 技术栈](ui_stack.md) — 前端只使用 CPUI，不引入 Web 前端或 GPU 渲染依赖\n- [运行时](runtime.md) — 智能体运行时基于原生 provider / engine / tools 与 rpi-ai\n",
+        "- [UI 技术栈](ui_stack.md) — 前端只使用 CPUI，不引入 Web 前端或 GPU 渲染依赖\n- [运行时](runtime.md) — 智能体运行时基于原生 provider / engine / tools / llm\n",
     );
     write_file(
         &project.join(".1z/memory/ui_stack.md"),
@@ -188,7 +184,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     write_file(
         &project.join(".1z/memory/runtime.md"),
-        "---\nname: 运行时\ndescription: 智能体运行时基于原生 provider / engine / tools 与 rpi-ai\ntype: project\n---\n\n智能体运行时基于原生 provider / engine / tools 与 rpi-ai。\n",
+        "---\nname: 运行时\ndescription: 智能体运行时基于原生 provider / engine / tools / llm\ntype: project\n---\n\n智能体运行时基于原生 provider / engine / tools / llm。\n",
     );
     write_file(
         &home.join("memory/MEMORY.md"),
@@ -321,7 +317,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "deepseek-chat",
             ts - 560_000,
             vec![
-                Content::text("## 工程结构概览\n\n这个仓库由两个 crate 组成，职责清晰：\n\n- `crates/onez-core`：无界面的智能体内核，负责配置、技能、记忆、会话与运行服务。\n- `crates/onez-desktop`：基于 **CPUI** 的桌面界面，按帧重绘，只在状态变化时更新。\n\n核心执行链路如下：\n\n```rust\nOnezApp::send_current()\n    -> AgentService::start_run()\n    -> engine Agent::prompt()\n    -> rpi-ai Provider::stream_simple()\n```\n\n> 所有模型调用都通过 `provider` 模块解析凭证，界面层不需要关心协议差异。"),
+                Content::text("## 工程结构概览\n\n这个仓库由两个 crate 组成，职责清晰：\n\n- `crates/onez-core`：无界面的智能体内核，负责配置、技能、记忆、会话与运行服务。\n- `crates/onez-desktop`：基于 **CPUI** 的桌面界面，按帧重绘，只在状态变化时更新。\n\n核心执行链路如下：\n\n```rust\nOnezApp::send_current()\n    -> AgentService::start_run()\n    -> engine Agent::prompt()\n    -> llm Provider::stream_simple()\n```\n\n> 所有模型调用都通过 `provider` 模块解析凭证，界面层不需要关心协议差异。"),
                 tool_call(
                     "call_edit_1",
                     "edit",
@@ -341,7 +337,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assistant(
             "deepseek-chat",
             ts - 540_000,
-            vec![Content::text("### 模块如何协作\n\n1. **界面层**：`OnezApp` 收集输入并调用 `AgentService`，通过 `UiEvent` 接收流式事件。\n2. **运行服务**：在 Tokio 运行时中驱动 pi-rust 的 `Agent`，支持运行中直接 Steer 追加消息以及停止。\n3. **扩展能力**：`skills` 与 `memory` 按用户级 / 项目级加载，每轮对话前重新组装系统提示词。\n\n已同步更新 `README.md` 的结构说明。接下来可以继续补充各模块的职责细节。")],
+            vec![Content::text("### 模块如何协作\n\n1. **界面层**：`OnezApp` 收集输入并调用 `AgentService`，通过 `UiEvent` 接收流式事件。\n2. **运行服务**：在 Tokio 运行时中驱动 1z 原生引擎，支持运行中直接 Steer 追加消息以及停止。\n3. **扩展能力**：`skills` 与 `memory` 按用户级 / 项目级加载，每轮对话前重新组装系统提示词。\n\n已同步更新 `README.md` 的结构说明。接下来可以继续补充各模块的职责细节。")],
         ),
         user("把 README 的运行说明补全，并给出最小启动命令。", ts - 400_000),
         assistant(
@@ -499,7 +495,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tool_call("demo_bash_1", "bash", serde_json::json!({"command": "cargo metadata --no-deps --format-version 1"})),
             ],
         ),
-        tool_result("demo_read_1", "read", "# 1z\n\n基于 pi-rust 与 CPUI 的桌面智能体应用。\n\n## 启动\n\ncargo run --release -p onez-desktop", false, ts - 53_000),
+        tool_result("demo_read_1", "read", "# 1z\n\n基于原生运行时与 CPUI 的桌面智能体应用。\n\n## 启动\n\ncargo run --release -p onez-desktop", false, ts - 53_000),
         tool_result("demo_bash_1", "bash", "error: could not find `Cargo.toml` in current directory", true, ts - 52_000),
         assistant(
             "deepseek-chat",

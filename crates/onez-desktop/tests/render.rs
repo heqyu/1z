@@ -102,9 +102,6 @@ fn setup(tag: &str) -> (PathBuf, AppPaths, PathBuf) {
             id: "call_1".into(),
             name: "read".into(),
             arguments: serde_json::json!({"path": "src/main.rs"}),
-            thought_signature: None,
-            namespace: None,
-            recorded: None,
         }),
     ];
     let mut result = ToolResultMessage {
@@ -114,7 +111,6 @@ fn setup(tag: &str) -> (PathBuf, AppPaths, PathBuf) {
         content: vec![Content::text("fn main() {}")],
         details: None,
         usage: None,
-        added_tool_names: Vec::new(),
         is_error: false,
         timestamp: 3,
     };

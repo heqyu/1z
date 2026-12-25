@@ -3,8 +3,8 @@
 use super::*;
 use crate::subagent::{SubagentLimits, SubagentRuntime, SubagentTool};
 use crate::engine::AgentTool;
-use rpi_ai::providers::faux::{faux_assistant_message, FauxBlock, FauxScript, FauxStep};
-use rpi_ai::types::{
+use crate::llm::providers::faux::{faux_assistant_message, FauxBlock, FauxScript, FauxStep};
+use crate::llm::types::{
     AssistantMessage, Content, Message, StopReason, ToolCall, ToolCallType, UserContent,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,9 +16,6 @@ fn tool_call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
         id: id.into(),
         name: name.into(),
         arguments,
-        thought_signature: None,
-        namespace: None,
-        recorded: None,
     }
 }
 
@@ -44,7 +41,7 @@ fn content_text(content: &[Content]) -> String {
         .join("")
 }
 
-fn details(result: &rpi_ai::types::ToolResultMessage) -> &serde_json::Value {
+fn details(result: &crate::llm::types::ToolResultMessage) -> &serde_json::Value {
     result.details.as_ref().expect("subagent details")
 }
 
@@ -194,7 +191,7 @@ fn subagent_tools_are_read_only_and_cannot_recurse() {
     let step1 = {
         let seen_tools = seen_tools.clone();
         let shell_tool = shell_tool.clone();
-        move |ctx: &rpi_ai::types::Context| {
+        move |ctx: &crate::llm::types::Context| {
             if let Ok(mut slot) = seen_tools.lock() {
                 slot.push(ctx.tools.iter().map(|tool| tool.name.clone()).collect());
             }
@@ -208,7 +205,7 @@ fn subagent_tools_are_read_only_and_cannot_recurse() {
     let step2 = {
         let seen_tools = seen_tools.clone();
         let blocked = blocked.clone();
-        move |ctx: &rpi_ai::types::Context| {
+        move |ctx: &crate::llm::types::Context| {
             if let Ok(mut slot) = seen_tools.lock() {
                 if slot.len() < 2 {
                     slot.push(ctx.tools.iter().map(|tool| tool.name.clone()).collect());
@@ -284,7 +281,7 @@ fn subagent_review_only_gets_read_only_tools() {
     let seen_tools = Arc::new(Mutex::new(Vec::<String>::new()));
     let child_step = {
         let seen_tools = seen_tools.clone();
-        move |ctx: &rpi_ai::types::Context| {
+        move |ctx: &crate::llm::types::Context| {
             if let Ok(mut slot) = seen_tools.lock() {
                 *slot = ctx.tools.iter().map(|tool| tool.name.clone()).collect();
             }
@@ -336,7 +333,7 @@ fn subagent_review_injects_project_review_rules_while_explore_does_not() {
     let seen_prompts = Arc::new(Mutex::new(Vec::<String>::new()));
     let capture_prompt = || {
         let seen_prompts = seen_prompts.clone();
-        move |ctx: &rpi_ai::types::Context| {
+        move |ctx: &crate::llm::types::Context| {
             if let Ok(mut slot) = seen_prompts.lock() {
                 slot.push(ctx.system_prompt.clone().unwrap_or_default());
             }
@@ -386,7 +383,7 @@ fn subagent_review_injects_project_review_rules_while_explore_does_not() {
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
 
-fn parallel_child_step(ctx: &rpi_ai::types::Context) -> AssistantMessage {
+fn parallel_child_step(ctx: &crate::llm::types::Context) -> AssistantMessage {
     let prompt = ctx
         .messages
         .iter()
