@@ -11,10 +11,7 @@
 mod context;
 mod queue;
 mod runner;
-mod tool_adapter;
 mod tools;
-
-pub(crate) use tool_adapter::adapt_builtin_tool;
 
 pub use context::{
     assemble_system_prompt, assemble_system_prompt_for, assemble_system_prompt_for_session,

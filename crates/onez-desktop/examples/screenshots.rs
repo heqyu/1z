@@ -180,7 +180,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     write_file(
         &project.join(".1z/memory/MEMORY.md"),
-        "- [UI 技术栈](ui_stack.md) — 前端只使用 CPUI，不引入 Web 前端或 GPU 渲染依赖\n- [运行时](runtime.md) — 智能体运行时基于 pi-rust（rpi-ai / rpi-tools）\n",
+        "- [UI 技术栈](ui_stack.md) — 前端只使用 CPUI，不引入 Web 前端或 GPU 渲染依赖\n- [运行时](runtime.md) — 智能体运行时基于原生 provider / engine / tools 与 rpi-ai\n",
     );
     write_file(
         &project.join(".1z/memory/ui_stack.md"),
@@ -188,7 +188,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     write_file(
         &project.join(".1z/memory/runtime.md"),
-        "---\nname: 运行时\ndescription: 智能体运行时基于 pi-rust（rpi-ai / rpi-tools）\ntype: project\n---\n\n智能体运行时基于 pi-rust（rpi-ai / rpi-tools）。\n",
+        "---\nname: 运行时\ndescription: 智能体运行时基于原生 provider / engine / tools 与 rpi-ai\ntype: project\n---\n\n智能体运行时基于原生 provider / engine / tools 与 rpi-ai。\n",
     );
     write_file(
         &home.join("memory/MEMORY.md"),

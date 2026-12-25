@@ -1,7 +1,10 @@
 # 1z 原生底层运行时设计与分阶段实施规范（Spec）
 
-> 状态：Phase 1 已落地，Phase 2 待实施  
+> 状态：Phase 1 与 Phase 2 已落地，Phase 3 实施规范已就绪
+>
 > 目标工作树：`E:\aigc\1z-native-runtime`（分支 `feat/native-runtime`）
+>
+> 分阶段规范：本文（总览 + Phase 1） · [`native-runtime-phase2-spec.md`](native-runtime-phase2-spec.md)（Phase 2） · [`native-runtime-phase3-spec.md`](native-runtime-phase3-spec.md)（Phase 3）
 
 ---
 
@@ -33,7 +36,7 @@ llm       (统一 LLM 类型、流式通道、SSE/重试与协议实现)
 ### 代码编写硬性约束
 1. **代码只按最终形态书写**：新代码与代码注释只描述当前模块自身的职责与不变量，**禁止**出现历史改动说明、迁移备注、外部仓库对照注释、废弃字段占位或注释掉的旧代码。
 2. **开发期不做向后兼容层**：不保留废弃别名、旧配置回退映射或兼容胶水；过时逻辑直接删干净。
-3. **语言与目录规范**：文档与用户界面报错使用简体中文；Rust 标识符与代码注释使用英文；新增模块采用“入口文件 + 同名私有子目录”并在入口处统一导出公开接口。
+3. **语言与目录规范**：文档、用户界面报错与代码注释使用简体中文；Rust 标识符保持英文；新增模块采用“入口文件 + 同名私有子目录”并在入口处统一导出公开接口。
 4. **安全与锁规范**：凭证与包含秘密的请求头不得出现在 `Debug` 输出、公开模型描述符或诊断日志中；持锁期间不得 `.await` 网络或子任务。
 
 ---
@@ -1074,9 +1077,14 @@ git diff --check
 
 ---
 
-## 8. 后续阶段架构蓝图（Phase 2 & Phase 3）
+## 8. 后续阶段实施规范（Phase 2 & Phase 3）
 
-以下为全部替换的后续阶段规划，供 Phase 1 完成后接续细化与实施：
+Phase 2 与 Phase 3 已拆分为独立、可直接实施的完整 Spec 文档：
+
+- **Phase 2（替换 `rpi-tools` + 移除 `rpi-agent` 与 `agent/tool_adapter.rs`）**：详见 [`docs/native-runtime-phase2-spec.md`](native-runtime-phase2-spec.md)
+- **Phase 3（替换 `rpi-ai` + 彻底移除 `../deps/pi-rust`）**：详见 [`docs/native-runtime-phase3-spec.md`](native-runtime-phase3-spec.md)
+
+以下为两阶段的架构概要：
 
 ### 8.1 Phase 2：替换 `rpi-tools` → `crates/onez-core/src/tools/`
 

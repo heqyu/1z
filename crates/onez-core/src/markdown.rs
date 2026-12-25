@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn parses_tables_with_alignment_and_trims_missing_cells() {
-        let md = "| 需求 | 依赖 | 入口 |\n|---|---|:---:|\n| 终端 | 无 | `cargo install rpi-cli` |\n| 内嵌 | `rpi-agent` |\n| 扩展 | 很多 | 四个 | 多出来的忽略 |\n\nafter";
+        let md = "| 需求 | 依赖 | 入口 |\n|---|---|:---:|\n| 终端 | 无 | `cargo install cli` |\n| 内嵌 | `sdk-core` |\n| 扩展 | 很多 | 四个 | 多出来的忽略 |\n\nafter";
         let blocks = parse_blocks(md);
         assert_eq!(blocks.len(), 2);
         assert_eq!(
@@ -538,8 +538,8 @@ mod tests {
                 headers: vec!["需求".into(), "依赖".into(), "入口".into()],
                 aligns: vec![TableAlign::Left, TableAlign::Left, TableAlign::Center],
                 rows: vec![
-                    vec!["终端".into(), "无".into(), "`cargo install rpi-cli`".into()],
-                    vec!["内嵌".into(), "`rpi-agent`".into(), "".into()],
+                    vec!["终端".into(), "无".into(), "`cargo install cli`".into()],
+                    vec!["内嵌".into(), "`sdk-core`".into(), "".into()],
                     vec!["扩展".into(), "很多".into(), "四个".into()],
                 ],
             }

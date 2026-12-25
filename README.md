@@ -1,6 +1,6 @@
 # 1z · 桌面智能体 IDE（pi-rust × CPUI）
 
-1z 是一个用 Rust 编写的原生桌面编码智能体应用：内核基于 [pi-rust](https://github.com/bigfish1913/pi-rust)（`rpi-ai` / `rpi-tools`）与自研的 provider / engine 模块，界面使用 [CPUI](../cpui)（纯 CPU 渲染的立即模式原生 UI 框架，无 WebView、无 GPU 依赖）。界面与交互向 CodeBuddy / Cursor / 反重力等主流 Agent IDE 对齐，并针对「快」做了取舍：按帧差量重绘、后台 Tokio 运行时流式推送，空闲时不占 CPU。
+1z 是一个用 Rust 编写的原生桌面编码智能体应用：内核中的模型目录、执行引擎与全部内置工具均为自研，仅剩底层协议层使用 [pi-rust](https://github.com/bigfish1913/pi-rust)（`rpi-ai`），界面使用 [CPUI](../cpui)（纯 CPU 渲染的立即模式原生 UI 框架，无 WebView、无 GPU 依赖）。界面与交互向 CodeBuddy / Cursor / 反重力等主流 Agent IDE 对齐，并针对「快」做了取舍：按帧差量重绘、后台 Tokio 运行时流式推送，空闲时不占 CPU。
 
 ![欢迎页](docs/screenshots/01_welcome_light.png)
 
@@ -212,7 +212,7 @@ crates/
 │   ├── session.rs   会话模型与 SQLite 增量持久化（元数据、消息 payload 共享、session_messages 映射、fork 引用共享、删除清理孤儿）、SessionTrace 耗时/累计用量与逐轮 TurnTrace/TraceEvent
 │   ├── trace.rs     对话轨迹汇总（TraceSummary 会话统计、summarize_turns 逐轮拆分与事件推导、紧凑时长格式化）
 │   ├── todo.rs      会话任务清单模型（TodoItem / TodoStatus）、参数解析、进度格式化与消息历史恢复
-│   ├── tools.rs     自定义 AgentTool：memory_read / memory_write / memory_delete / memory_list（user/project 作用域）、todo_write、fastsh
+│   ├── tools.rs    内置工具与执行底座（子目录 `tools/`）：read / write / edit / bash / powershell / fastsh、执行环境 `WorkspaceEnv`、路径解析、写锁队列、截断与流式解码、编辑匹配与 diff 预览；以及 todo_write 与 memory_* 工具
 │   ├── markdown.rs  轻量 Markdown 块级/行内解析器
 │   ├── daemon/      协议、客户端、会话并发控制与服务启动
 │   │   └── server/  连接和订阅（transport）、RPC 请求（requests）、会话落盘与事件广播（coordinator）
@@ -242,7 +242,7 @@ onez-desktop（OnezApp）或 1z-cli
              ├─ AgentService (onez-core, Tokio 后台线程)
              │    ├─ crate::provider::RuntimeConfig::resolve  → ResolvedModel(provider, model, thinking)
              │    ├─ 每轮重载提示词模板 → assemble_system_prompt_with（静态）；会话首轮生成会话上下文（sessionContext 消息）
-             │    ├─ 组装工具：人机协作模式为 rpi-tools(read 接入 OriginalImageProcessor 读取图片 / write / edit) + fastsh（Windows 且已安装，否则 bash/powershell）+ todo_write + memory_read / memory_write / memory_delete / memory_list + 只读 subagent，并连接 MCP；空白模式相同但不注册 subagent；PTC 只给一个 shell 工具
+             │    ├─ 组装工具：人机协作模式为 read / write / edit/(SnapshotTool 快照) + fastsh（Windows 且已安装，否则 bash/powershell）+ todo_write + memory_read / memory_write / memory_delete / memory_list + 只读 subagent，并连接 MCP；空白模式相同但不注册 subagent；PTC 只给一个 shell 工具
              │    ├─ PTC 模式在运行前创建工作区快照
              │    ├─ 按当前模型的上下文预算裁剪发送给模型的历史（保留摘要锚点与最近轮次；可见历史不变）
              │    └─ crate::engine::AgentBuilder → Agent::prompt_message(UserMessage：文本 + 图片 Blocks) → 流式 AssistantMessageEvent
@@ -256,7 +256,7 @@ onez-desktop（OnezApp）或 1z-cli
 - **Fork**：daemon 的 `ForkSession` RPC 由 `SessionStore::fork_before_user` / `fork_at_assistant` / `fork_edited_user` 在 SQLite 中复制 `session_messages` 映射引用并共享消息 payload（不复制历史正文），生成新 id、`parent_id` 指向源会话；前端切换会话后直接以这段历史启动新运行。
 - **斜杠指令**：`SetSessionGoal` RPC 持久化 `Session.goal` 并更新运行中句柄；`run_loop` 在本轮正常结束、目标仍是本轮注入的那一个时，在 `RunFinished` 之前发出 `SessionGoalCleared`，daemon 协调线程据此清空 `Session.goal` 并落盘、广播给订阅端（中止或出错的运行不清理）；`CompactSession` RPC 在 `AgentService` 后台任务中调用当前模型生成摘要，通过 `Compacted` 事件让协调线程把摘要标记追加到会话记录并广播给订阅端。Agent 的 `convert_to_llm`（`compact::project_to_provider`）按最新的 `compactionSummary` 投影摘要、标记保留的原始轮次和新消息。SQLite 仍只追加一条摘要标记，保留的问答复用已有消息。
 - **上下文预算**：`Session.model_config.context_window_by_model` 保存每个会话内各模型（`provider/model`）选择的上下文预算（未打开会话时为全局 `AppConfig.context_window_by_model`），`effective_context_window` 按 `[32K, 模型配置窗口]` 封顶，`context_window_presets` 生成如 1M → 300K / 600K / 1M 的档位；前端工具栏滑杆与设置页共用 `SessionModelConfig::set_context_window` 并通过 `SetSessionModelConfig` RPC 写入会话记录（`sessions.model_config`），运行中的 daemon 也会收到同一份会话配置供下一轮使用。`run_loop` 每轮以会话的模型配置覆盖全局配置后再解析模型，并用 `estimate_static_overhead_tokens` 估算系统提示词 / 工具定义，再调用 `compact::fit_messages_to_budget` 从模型请求中丢弃最早的完整轮次以适配预算；Agent 只运行裁剪后的历史，本轮新增消息再拼回完整可见历史，因此会话文件、界面与轨迹统计均不丢消息。该机制完全在客户端完成，不依赖模型 API 提供上下文参数，也不改变模型计费。
-- **图片输入与读取**：桌面端把选择 / 粘贴 / 拖入的图片经 `onez_core::image::image_content_from_bytes`（复用 `rpi-tools` 的 `prepare_inline_image` 归一化与限制）转成 `ImageContent`，发送时由 `DaemonClient::start_run` 的 `images` 字段随 `StartRun` 传到 daemon；`run_loop` 用 `rpi_agent::Agent::prompt_message` 发送含 `Content::Image` 的 `UserContent::Blocks`，会话协调线程在 `MessageEnd(User)` 时原样落盘，前端在用户气泡中解码 `preview_png` 并缓存缩略图 `Bitmap`。`read` 工具配置 `ReadToolOptions.image_processor = OriginalImageProcessor`，工具结果的图片块随 pi-rust 请求发给模型（模型定义需包含 `image` 输入模态），展开后的工具行同样渲染图片预览。服务商表单的「图片」勾选对应 `ModelDefinition.input = ["text", "image"]`。
+- **图片输入与读取**：桌面端把选择 / 粘贴 / 拖入的图片经 `onez_core::image::image_content_from_bytes`（归一化与限制见同模块的 `prepare_inline_image`）转成 `ImageContent`，发送时由 `DaemonClient::start_run` 的 `images` 字段随 `StartRun` 传到 daemon；`run_loop` 用 `crate::engine::Agent::prompt_message` 发送含 `Content::Image` 的 `UserContent::Blocks`，会话协调线程在 `MessageEnd(User)` 时原样落盘，前端在用户气泡中解码 `preview_png` 并缓存缩略图 `Bitmap`。`read` 工具通过 `crate::image::read_tool_image` 保留原图字节（模型边界再由 `model_image_content` 压成 WebP），工具结果的图片块随请求发给模型（模型定义需包含 `image` 输入模态），展开后的工具行同样渲染图片预览。服务商表单的「图片」勾选对应 `ModelDefinition.input = ["text", "image"]`。
 
 ## 开发与测试
 
@@ -294,5 +294,5 @@ cargo run -p onez-desktop --example screenshots -- target/screenshots   # 离屏
 ## 许可与致谢
 
 - 本项目：MIT。
-- [pi-rust](https://github.com/bigfish1913/pi-rust)：MIT，提供 `rpi-ai`、`rpi-tools` 及技能 / 系统提示词的设计参考。
+- [pi-rust](https://github.com/bigfish1913/pi-rust)：MIT，提供 `rpi-ai` 及技能 / 系统提示词的设计参考。
 - [CPUI](../cpui)：Apache-2.0，原生 CPU 渲染 UI 框架与测试台。

@@ -9,7 +9,7 @@
 ```text
 父目录/
 ├── 1z/Cargo.toml
-├── deps/pi-rust/crates/{rpi-ai,rpi-agent,rpi-tools}/
+├── deps/pi-rust/crates/{rpi-ai}/
 └── cpui/crates/{cpui,cpui-render,cpui-test}/
 ```
 
@@ -52,7 +52,8 @@ try {
 
 | 入口 | 修改位置 |
 | --- | --- |
-| [agent.rs](../crates/onez-core/src/agent.rs) | `runner.rs` 驱动每一轮，`queue.rs` 维护排队、编辑位置和中断，`context.rs` 组装提示词并估算开销，`agent/tools.rs` 装配工具，通用工具实现见内核顶层 `tools.rs`；`AskUserQuestion` 见顶层 `ask_user.rs`（Broker 负责 oneshot 等待与取消，应答走 `Request::AnswerQuestion` / `SkipQuestion`）。 |
+| [agent.rs](../crates/onez-core/src/agent.rs) | `runner.rs` 驱动每一轮，`queue.rs` 维护排队、编辑位置和中断，`context.rs` 组装提示词并估算开销，`agent/tools.rs` 装配工具，通用工具实现见内核顶层 `tools.rs` 与 `tools/`；`AskUserQuestion` 见顶层 `ask_user.rs`（Broker 负责 oneshot 等待与取消，应答走 `Request::AnswerQuestion` / `SkipQuestion`）。 |
+| [tools.rs](../crates/onez-core/src/tools.rs) | `env.rs` 是工作区执行环境（文件读写、Shell 探测、进程树执行与回收），`path.rs` 解析路径，`mutation_queue.rs` 按规范路径串行化写改，`truncate.rs` 与 `output_decode.rs` 处理截断与流式解码，`shell_capture.rs` 采集并净化 Shell 输出，`edit_diff.rs` 负责编辑匹配与 diff 预览；`read.rs` / `write.rs` / `edit.rs` / `bash.rs` / `powershell.rs` / `fastsh.rs` / `todo.rs` / `memory.rs` 各自实现一个工具。 |
 | [provider.rs](../crates/onez-core/src/provider.rs) | `config.rs` 定义服务商与模型配置及协议判定，`values.rs` 展开环境变量模板，`credentials.rs` 解析凭证与 OAuth 刷新，`binding.rs` 持有私有端点、请求头与凭证，`resolve.rs` 构建目录、匹配模型与创建 provider。 |
 | [engine.rs](../crates/onez-core/src/engine.rs) | `loop_runner.rs` 实现轮次循环与工具调度，`agent.rs` 提供可 Clone 的 `Agent` 句柄和状态归约，`events.rs` 定义事件与发射器，`hooks.rs` 定义转换器与钩子，`stream.rs` 打开流并处理取消，其余文件定义消息、类型、队列与工具接口。 |
 | [daemon/server.rs](../crates/onez-core/src/daemon/server.rs) | 入口创建服务与订阅中心。连接握手和订阅在 `transport.rs`，请求在 `requests.rs`，后台事件、轨迹与持久化在 `coordinator.rs`。 |

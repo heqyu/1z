@@ -611,7 +611,7 @@ fn read_optional_text(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rpi_tools::{create_write_tool, ExecutionToolContext, OsExecutionEnv};
+    use crate::tools::{create_write_tool, WorkspaceEnv};
 
     #[test]
     fn snapshots_roundtrip_and_classify_changes() {
@@ -775,10 +775,9 @@ mod tests {
         let workspace = root.join("workspace");
         fs::create_dir_all(&workspace).unwrap();
         let paths = AppPaths::at(&home);
-        let env = Arc::new(OsExecutionEnv::with_cwd(workspace.clone()));
-        let ctx = ExecutionToolContext::new(env.clone(), Some(env));
+        let env = Arc::new(WorkspaceEnv::new(workspace.clone()));
         let tool = SnapshotTool::new(
-            crate::agent::adapt_builtin_tool(create_write_tool(&ctx)),
+            create_write_tool(env),
             paths.clone(),
             workspace.clone(),
             "s-snap".into(),

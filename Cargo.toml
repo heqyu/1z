@@ -11,16 +11,14 @@ license = "MIT"
 rust-version = "1.88"
 
 [workspace.dependencies]
-# pi-rust: the agent runtime this app is built on (shared dependency checkout).
+# pi-rust：仅剩已原生化的模型与协议层留待后续阶段替换。
 rpi-ai = { path = "../deps/pi-rust/crates/rpi-ai" }
-rpi-agent = { path = "../deps/pi-rust/crates/rpi-agent" }
-rpi-tools = { path = "../deps/pi-rust/crates/rpi-tools" }
 # Local CPUI checkout used as the native UI framework.
 cpui = { path = "../cpui/crates/cpui" }
 cpui-render = { path = "../cpui/crates/cpui-render" }
 cpui-test = { path = "../cpui/crates/cpui-test" }
 
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "process", "io-util", "fs"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
@@ -34,6 +32,11 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 futures = "0.3"
 thiserror = "1"
+dirs = "5"
+encoding_rs = "0.8"
+codepage = "0.1"
+memchr = "2"
+unicode-normalization = "0.1"
 
 [profile.dev]
 debug = "line-tables-only"

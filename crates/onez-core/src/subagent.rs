@@ -15,13 +15,15 @@ use crate::engine::{
     BeforeToolCall, BeforeToolCallResult, TextContentOrImage, ToolResultPartial,
 };
 use rpi_ai::types::{Content, Schema, Tool, Usage};
-use rpi_tools::{create_read_tool, ExecutionToolContext, OsExecutionEnv};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Resolver, RunBinding};
 use crate::config::{parse_thinking_level, preset_thinking_level, AppConfig, PresetLevel};
 use crate::paths::AppPaths;
+use crate::tools::{
+    create_bash_tool, create_powershell_tool, create_read_tool, ReadToolOptions, WorkspaceEnv,
+};
 
 /// Model-facing tool name of the read-only subagent tool.
 pub const SUBAGENT_TOOL: &str = "subagent";
@@ -533,17 +535,13 @@ async fn execute_subagent(
     let binding = resolve_child_binding(runtime, kind, model_choice);
     let started = Instant::now();
 
-    let env = Arc::new(OsExecutionEnv::with_cwd(runtime.workspace.clone()));
-    let env_dyn: Arc<dyn rpi_tools::ExecutionEnv> = env.clone();
-    let mut_env: Arc<dyn rpi_tools::MutatingEnv> = env.clone();
-    let ctx = ExecutionToolContext::new(env_dyn, Some(mut_env));
-    let (shell_name, shell_tool) = build_child_shell_tool(&ctx, &runtime.workspace);
-    let read_options = rpi_tools::ReadToolOptions {
-        image_processor: Some(Arc::new(crate::image::OriginalImageProcessor)),
-        ..rpi_tools::ReadToolOptions::default()
+    let env = Arc::new(WorkspaceEnv::new(runtime.workspace.clone()));
+    let (shell_name, shell_tool) = build_child_shell_tool(&env, &runtime.workspace);
+    let read_options = ReadToolOptions {
+        auto_resize_images: false,
     };
     let tools: Vec<Arc<dyn AgentTool>> = vec![
-        crate::agent::adapt_builtin_tool(create_read_tool(&ctx, Some(read_options))),
+        create_read_tool(env.clone(), Some(read_options)),
         shell_tool,
     ];
     let template = load_subagent_template(&runtime.paths, kind);
@@ -889,7 +887,7 @@ fn truncate_subagent_output(text: &str, max_chars: usize) -> (String, bool) {
 }
 
 fn build_child_shell_tool(
-    ctx: &ExecutionToolContext,
+    env: &Arc<WorkspaceEnv>,
     workspace: &Path,
 ) -> (String, Arc<dyn AgentTool>) {
     let name = crate::agent::ptc_shell_tool_name();
@@ -907,17 +905,11 @@ fn build_child_shell_tool(
             }
         }
         if name == "powershell" {
-            return (
-                name.to_string(),
-                crate::agent::adapt_builtin_tool(rpi_tools::create_powershell_tool(ctx)),
-            );
+            return (name.to_string(), create_powershell_tool(env.clone()));
         }
     }
     let _ = workspace;
-    (
-        name.to_string(),
-        crate::agent::adapt_builtin_tool(rpi_tools::create_bash_tool(ctx, None)),
-    )
+    (name.to_string(), create_bash_tool(env.clone(), None))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

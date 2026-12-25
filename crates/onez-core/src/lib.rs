@@ -1,8 +1,7 @@
 //! 1z core: the headless agent runtime behind the 1z desktop app.
 //!
-//! Provider streaming layers on `rpi-ai`; [`provider`] owns model catalogs, credential resolution
-//! and execution bindings, [`engine`] owns the agent loop, and `rpi-tools` provides the built-in
-//! file and shell tools.
+//! 服务商流式层基于 `rpi-ai`；[`provider`] 负责模型目录、凭证解析与执行绑定，[`engine`]
+//! 负责智能体循环，[`tools`] 提供内置文件与 Shell 工具。
 //!
 //! On top of those it adds what an agent IDE needs:
 //! - [`config`]: app settings, provider definitions and model selection
