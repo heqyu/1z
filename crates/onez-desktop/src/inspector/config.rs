@@ -65,7 +65,7 @@ impl OnezApp {
         let session_id = self.session.as_ref().map(|session| session.id.clone());
         let mode = self.current_mode();
         let role = onez_core::mode::resolve_role(&self.config.role, &self.workspace);
-        let prompt_mcp: &[String] = if mode.uses_mcp() { &active_mcp } else { &[] };
+        let prompt_mcp: &[String] = &active_mcp;
         let prompt = onez_core::agent::assemble_system_prompt_with(
             &self.paths,
             &self.workspace,
@@ -73,7 +73,6 @@ impl OnezApp {
             &PromptOptions {
                 mode,
                 role: role.as_deref(),
-                checkpoint: self.checkpoint_section(),
                 mcp_servers: prompt_mcp,
                 goal: goal.as_deref(),
                 disabled_skills: &disabled_skills,
@@ -581,9 +580,6 @@ impl OnezApp {
                     "空白模式不发送系统提示词：技能、记忆、项目指令与会话目标都不进入上下文，模型只看到工具定义和对话本身。",
                 );
                 return;
-            }
-            if !mode.uses_mcp() {
-                hint(ui, "PTC 模式不连接 MCP 服务，模型只有一个 shell 工具。");
             }
             ui.column().w_fill().gap(2).children(|ui| {
                 for (title, body) in &sections {

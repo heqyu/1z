@@ -2,14 +2,12 @@
 
 use super::tools::build_tools;
 use super::{
-    assemble_system_prompt_with, build_session_context_for, checkpoint_prompt_section,
-    estimate_static_overhead_tokens_with, Notify, PromptOptions, Resolver, RunBinding, RunHandle,
-    RunRequest, UiEvent,
+    assemble_system_prompt_with, build_session_context_for, estimate_static_overhead_tokens_with,
+    Notify, PromptOptions, Resolver, RunBinding, RunHandle, RunRequest, UiEvent,
 };
-use crate::mode::ModeState;
-use crate::paths::AppPaths;
-use crate::prompt::{checkpoint_section, goal_section, CheckpointSection};
 use crate::engine::{AgentBuilder, AgentError, AgentMessage};
+use crate::paths::AppPaths;
+use crate::prompt::goal_section;
 use crate::llm::types::{StopReason, UserMessage};
 use std::sync::Arc;
 
@@ -31,21 +29,6 @@ pub(super) const PROVIDER_MAX_RETRY_DELAY: std::time::Duration =
 pub(super) fn is_stream_stall_error(error: &str) -> bool {
     error.to_ascii_lowercase().contains("stream idle timeout")
         || crate::llm::AiError::sse_body_retryability(error) == Some(true)
-}
-
-fn publish_mode_state(
-    notify: &Notify,
-    session_id: &str,
-    published: &mut ModeState,
-    current: &ModeState,
-) {
-    if published != current {
-        *published = current.clone();
-        notify(UiEvent::ModeStateChanged {
-            session_id: session_id.to_string(),
-            state: current.clone(),
-        });
-    }
 }
 
 /// Starts the background title request for a brand-new session. The visible history must not
@@ -121,36 +104,8 @@ pub(super) async fn run_loop(
         mcp_overrides: _,
         disabled_skills: _,
         mode,
-        mut mode_state,
     } = request;
     let mut text = raw_text;
-
-    let mut published_mode_state = mode_state.clone();
-    if mode.takes_checkpoint() {
-        // Snapshot the workspace before the run touches anything, so the whole run can be
-        // reviewed against it and rolled back to it.
-        let snapshot = {
-            let paths = paths.clone();
-            let workspace = workspace.clone();
-            let session_id = session_id.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::checkpoint::create(&paths, &workspace, &session_id)
-            })
-            .await
-        };
-        mode_state.checkpoint = match snapshot {
-            Ok(Ok(checkpoint)) => Some(checkpoint.commit),
-            Ok(Err(err)) => {
-                eprintln!("checkpoint failed for {session_id}: {err}");
-                None
-            }
-            Err(err) => {
-                eprintln!("checkpoint task failed for {session_id}: {err}");
-                None
-            }
-        };
-        publish_mode_state(&notify, &session_id, &mut published_mode_state, &mode_state);
-    }
 
     // The session context is fixed when the session starts: built once and persisted as the
     // transcript's leading `sessionContext` message, so later turns reuse it verbatim and only
@@ -181,7 +136,7 @@ pub(super) async fn run_loop(
                 Ok(state) => state,
                 Err(_) => break,
             };
-            // Stop may arrive before the first turn, e.g. while a checkpoint is being made.
+            // Stop may arrive before the first turn.
             if state.is_aborted() {
                 last_aborted = true;
                 state.finish();
@@ -225,11 +180,7 @@ pub(super) async fn run_loop(
             .map(|guard| guard.clone())
             .unwrap_or_default();
         let mcp_config = crate::mcp::load_codebuddy_config(&paths);
-        let active_mcp_servers = if mode.uses_mcp() {
-            mcp_config.active_servers(&mcp_overrides)
-        } else {
-            Vec::new()
-        };
+        let active_mcp_servers = mcp_config.active_servers(&mcp_overrides);
         let goal = handle.goal.lock().ok().and_then(|slot| slot.clone());
         applied_goal = goal.clone();
         let disabled_skills = handle
@@ -241,13 +192,6 @@ pub(super) async fn run_loop(
         let prompt_options = PromptOptions {
             mode,
             role: role.as_deref(),
-            checkpoint: checkpoint_prompt_section(
-                &paths,
-                &workspace,
-                mode,
-                mode_state.checkpoint.as_deref(),
-                CheckpointSection::Unavailable,
-            ),
             mcp_servers: &active_mcp_servers,
             goal: goal.as_deref(),
             disabled_skills: &disabled_skills,
@@ -255,9 +199,8 @@ pub(super) async fn run_loop(
         };
         let system_prompt =
             assemble_system_prompt_with(&paths, &workspace, &model_label, &prompt_options);
-        // Per-run checkpoint commands and session goal travel with the user turn so the static
-        // system prompt stays identical between runs.
-        let turn_checkpoint = checkpoint_section(&prompt_options.checkpoint);
+        // The session goal travels with the user turn so the static system prompt stays
+        // identical between runs.
         let turn_goal = goal_section(prompt_options.goal);
         let model_key = format!("{}/{}", resolved.model.provider, resolved.model.id);
         let budget = turn_config.context_window_budget(&model_key, resolved.model.context_window);
@@ -283,7 +226,7 @@ pub(super) async fn run_loop(
             subagent_runtime,
             questions.clone(),
         );
-        if mode.uses_mcp() {
+        {
             let mcp_auth = paths.mcp_auth_file();
             tools.extend(
                 crate::mcp::connect_enabled_tools(
@@ -311,7 +254,7 @@ pub(super) async fn run_loop(
         // instead of relying only on trimming. Failures fall back to budget trimming below.
         if budget > 0 && crate::compact::has_compactable_content(&history) {
             let pending_message = steered_prompt.clone().unwrap_or_else(|| {
-                let wrapped = crate::prompt::user_turn_text(&text, false, &turn_checkpoint, &turn_goal);
+                let wrapped = crate::prompt::user_turn_text(&text, false, &turn_goal);
                 AgentMessage::User(UserMessage::new(
                     crate::image::user_content_with_images(&wrapped, &images),
                     crate::util::now_ms(),
@@ -476,7 +419,7 @@ pub(super) async fn run_loop(
                     &turn_request_id,
                 );
 
-                let wrapped = crate::prompt::user_turn_text(&text, false, &turn_checkpoint, &turn_goal);
+                let wrapped = crate::prompt::user_turn_text(&text, false, &turn_goal);
                 let content = crate::image::user_content_with_images(&wrapped, &turn_images);
                 AgentMessage::User(UserMessage::new(content, crate::util::now_ms()))
             }

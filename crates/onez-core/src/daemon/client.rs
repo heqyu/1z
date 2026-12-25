@@ -457,17 +457,6 @@ impl DaemonClient {
         }
     }
 
-    /// Restores the PTC session's workspace to its pre-run checkpoint and returns the updated
-    /// session.
-    pub fn rollback_checkpoint(&self, session_id: &str) -> Result<Session, String> {
-        match self.request(Request::RollbackCheckpoint {
-            session_id: session_id.to_string(),
-        })? {
-            Response::SessionUpdated { session } => Ok(session),
-            other => Err(format!("后台服务返回了意外结果：{other:?}")),
-        }
-    }
-
     /// Starts summarizing the session transcript in the daemon (`/compact`); progress arrives as
     /// a `Compacted` subscription event.
     pub fn compact_session(

@@ -1,9 +1,7 @@
-//! Work mode transitions and checkpoint preview and rollback.
+//! Work mode transitions.
 
-use super::{OnezApp, PendingRollback};
-use onez_core::prompt::CheckpointSection;
+use super::OnezApp;
 use onez_core::WorkMode;
-use std::path::PathBuf;
 
 impl OnezApp {
     /// Work mode of the open conversation, or the mode the next new conversation starts in.
@@ -16,32 +14,7 @@ impl OnezApp {
 
     /// Cache-key part for everything that depends on the mode's prompt and tool set.
     pub(super) fn mode_cache_key(&self) -> String {
-        let checkpoint = self
-            .session
-            .as_ref()
-            .and_then(|session| session.mode_state.checkpoint.as_deref())
-            .unwrap_or_default();
-        format!(
-            "{}|{}|{checkpoint}",
-            self.current_mode().id(),
-            self.config.role
-        )
-    }
-
-    /// Checkpoint paragraph of the open conversation's prompt. A conversation whose snapshot
-    /// has not been taken yet previews the pending wording.
-    pub fn checkpoint_section(&self) -> CheckpointSection {
-        let commit = self
-            .session
-            .as_ref()
-            .and_then(|session| session.mode_state.checkpoint.as_deref());
-        onez_core::agent::checkpoint_prompt_section(
-            &self.paths,
-            &self.workspace,
-            self.current_mode(),
-            commit,
-            CheckpointSection::Pending,
-        )
+        format!("{}|{}", self.current_mode().id(), self.config.role)
     }
 
     fn remember_mode(&mut self, mode: WorkMode) {
@@ -93,7 +66,6 @@ impl OnezApp {
                 Ok(updated) => {
                     if let Some(session) = self.session.as_mut() {
                         session.mode = updated.mode;
-                        session.mode_state = updated.mode_state;
                         session.updated_at = updated.updated_at;
                     }
                 }
@@ -107,70 +79,5 @@ impl OnezApp {
         }
         self.changes_cache = None;
         self.remember_mode(mode);
-    }
-
-    /// Whether the open conversation has a workspace snapshot it can be rolled back to now.
-    pub fn can_rollback_run(&self) -> bool {
-        !self.active_running()
-            && self.session.as_ref().is_some_and(|session| {
-                session.mode_state.checkpoint.is_some() && !session.mode_state.rolled_back
-            })
-    }
-
-    /// Opens the rollback confirmation with the files that differ from the run's snapshot.
-    pub fn begin_rollback_run(&mut self) {
-        if self.active_running() {
-            self.pending_toast = Some("任务运行中不能回退".into());
-            return;
-        }
-        let Some(session) = self.session.as_ref() else {
-            return;
-        };
-        let Some(commit) = session.mode_state.checkpoint.clone() else {
-            return;
-        };
-        let workspace = if session.workspace.is_empty() {
-            self.workspace.clone()
-        } else {
-            PathBuf::from(&session.workspace)
-        };
-        let files = onez_core::checkpoint::changes(&self.paths, &workspace, &commit);
-        self.pending_rollback = Some(PendingRollback {
-            session_id: session.id.clone(),
-            files,
-        });
-    }
-
-    /// Restores the workspace to the snapshot of the conversation's last run.
-    pub fn confirm_rollback_run(&mut self) {
-        let Some(pending) = self.pending_rollback.take() else {
-            return;
-        };
-        let result = match self.service.as_ref() {
-            Some(service) => service.rollback_checkpoint(&pending.session_id),
-            None => Err("后台服务尚未就绪".to_string()),
-        };
-        match result {
-            Ok(updated) => {
-                let count = pending.files.as_ref().map_or(0, |files| files.len());
-                if let Some(session) = self.session.as_mut() {
-                    if session.id == updated.id {
-                        session.mode_state = updated.mode_state;
-                        session.updated_at = updated.updated_at;
-                    }
-                }
-                self.changes_cache = None;
-                self.changes_selected = None;
-                self.mark_diff_view_rolled_back(Some(&updated.id), None);
-                self.rolled_back_paths.clear();
-                self.pending_toast = Some(format!("已回退到运行前的快照，涉及 {count} 个文件"));
-                self.refresh_summaries();
-            }
-            Err(err) => self.pending_toast = Some(format!("回退失败：{err}")),
-        }
-    }
-
-    pub fn cancel_rollback_run(&mut self) {
-        self.pending_rollback = None;
     }
 }

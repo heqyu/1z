@@ -16,10 +16,9 @@ pub(crate) use editor::{open_path_at, open_path_with_editor, EditorLocation};
 use crate::app::{OnezApp, RightTab};
 use crate::theme;
 use crate::widgets;
-use collect::{collect_changes, collect_snapshot_changes};
+use collect::{collect_changes};
 use cpui::{Color, CursorIcon, IconName, Rect, Sizing, Style, Theme, Ui};
 use onez_core::diff::ChangeKind as FileChangeKind;
-use onez_core::WorkMode;
 use std::path::Path;
 use timeline::trace_counts;
 
@@ -38,7 +37,6 @@ pub(crate) struct ChangesCache {
     session_id: Option<String>,
     message_count: usize,
     live: bool,
-    snapshot: Option<String>,
     overall: Vec<ChangedFile>,
     turns: Vec<ChangedTurn>,
 }
@@ -215,28 +213,21 @@ impl OnezApp {
             .as_ref()
             .map_or(0, |session| session.messages.len());
         let live = self.active_running();
-        let snapshot = self.snapshot_changes_commit();
         let stale = self.changes_cache.as_ref().is_none_or(|cache| {
             cache.session_id != session_id
                 || cache.message_count != message_count
                 || cache.live != live
-                || cache.snapshot != snapshot
         });
         if !stale {
             return;
         }
-        let (mut overall, mut turns) = match (&snapshot, self.session.as_ref()) {
-            (Some(commit), Some(session)) => {
-                collect_snapshot_changes(session, &self.paths, &self.workspace, commit)
-            }
-            _ => collect_changes(
-                self.session.as_ref(),
-                &self.paths,
-                session_id.as_deref(),
-                live,
-            ),
-        };
-        if snapshot.is_none() && !self.rolled_back_paths.is_empty() {
+        let (mut overall, mut turns) = collect_changes(
+            self.session.as_ref(),
+            &self.paths,
+            session_id.as_deref(),
+            live,
+        );
+        if !self.rolled_back_paths.is_empty() {
             overall.retain(|file| !self.rolled_back_paths.contains(&file.path));
             for turn in &mut turns {
                 turn.files
@@ -248,21 +239,9 @@ impl OnezApp {
             session_id,
             message_count,
             live,
-            snapshot,
             overall,
             turns,
         });
-    }
-
-    /// Snapshot the Changes list is measured against. PTC runs change files through the shell,
-    /// which leaves no per-call file snapshots, so their changes are the difference between the
-    /// run's workspace snapshot and the files on disk.
-    fn snapshot_changes_commit(&self) -> Option<String> {
-        let session = self.session.as_ref()?;
-        if session.mode != WorkMode::Ptc || session.mode_state.rolled_back {
-            return None;
-        }
-        session.mode_state.checkpoint.clone()
     }
 }
 

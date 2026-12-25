@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::UiEvent;
 use crate::ask_user::{PendingQuestionRequest, QuestionAnswer, QuestionResolution};
 use crate::config::{AppConfig, SessionModelConfig};
-use crate::mode::{ModeState, WorkMode};
+use crate::mode::WorkMode;
 use crate::session::{Session, SessionSummary, SessionTrace};
 use crate::todo::TodoItem;
 
@@ -166,10 +166,6 @@ pub enum Request {
         session_id: String,
         workspace: PathBuf,
         mode: WorkMode,
-    },
-    /// Restores the workspace of an idle PTC session to its pre-run checkpoint.
-    RollbackCheckpoint {
-        session_id: String,
     },
     CompactSession {
         session_id: String,
@@ -435,10 +431,6 @@ pub enum UiEventWire {
         session_id: String,
         goal: String,
     },
-    ModeStateChanged {
-        session_id: String,
-        state: ModeState,
-    },
     TodosUpdated {
         session_id: String,
         todos: Vec<TodoItem>,
@@ -528,12 +520,6 @@ impl UiEventWire {
                 Some(UiEventWire::SessionGoalCleared {
                     session_id: session_id.clone(),
                     goal: goal.clone(),
-                })
-            }
-            UiEvent::ModeStateChanged { session_id, state } => {
-                Some(UiEventWire::ModeStateChanged {
-                    session_id: session_id.clone(),
-                    state: state.clone(),
                 })
             }
             UiEvent::TodosUpdated { session_id, todos } => Some(UiEventWire::TodosUpdated {
@@ -644,9 +630,6 @@ impl UiEventWire {
             },
             UiEventWire::SessionGoalCleared { session_id, goal } => {
                 UiEvent::SessionGoalCleared { session_id, goal }
-            }
-            UiEventWire::ModeStateChanged { session_id, state } => {
-                UiEvent::ModeStateChanged { session_id, state }
             }
             UiEventWire::TodosUpdated { session_id, todos } => {
                 UiEvent::TodosUpdated { session_id, todos }

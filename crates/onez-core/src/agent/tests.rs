@@ -9,7 +9,6 @@ mod titles;
 use super::runner::{is_stream_stall_error, STREAM_STALL_MAX_RETRIES};
 use super::tools::build_tools;
 use super::*;
-use crate::prompt::CheckpointSection;
 use crate::llm::types::{StopReason, UserContent, UserMessage};
 
 use crate::llm::providers::faux::{FauxProvider, FauxScript};
@@ -53,7 +52,6 @@ fn start(
             mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode: Default::default(),
-            mode_state: Default::default(),
         })
         .unwrap();
 }
@@ -220,7 +218,6 @@ fn session_model_config_overrides_global_config_for_the_run() {
             mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode: Default::default(),
-            mode_state: Default::default(),
         })
         .unwrap();
     let events = wait_finished(&rx, Duration::from_secs(15), |_| {});
@@ -279,7 +276,6 @@ fn model_and_thinking_changes_apply_from_the_next_run() {
             mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode: Default::default(),
-            mode_state: Default::default(),
         })
         .unwrap();
 
@@ -336,7 +332,6 @@ fn model_and_thinking_changes_apply_from_the_next_run() {
             mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode: Default::default(),
-            mode_state: Default::default(),
         })
         .unwrap();
     let second_events = wait_finished(&rx, Duration::from_secs(15), |_| {});

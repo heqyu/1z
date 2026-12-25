@@ -889,7 +889,7 @@ fn build_child_shell_tool(
     env: &Arc<WorkspaceEnv>,
     workspace: &Path,
 ) -> (String, Arc<dyn AgentTool>) {
-    let name = crate::agent::ptc_shell_tool_name();
+    let name = crate::agent::subagent_shell_tool_name();
     #[cfg(windows)]
     {
         if name == crate::tools::FASTSH_TOOL {

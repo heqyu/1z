@@ -24,9 +24,9 @@ fn git_bash_available() -> bool {
     crate::tools::git_bash_available()
 }
 
-/// 本机 PTC 模式提供的唯一 Shell 工具名：除 Windows 外都是 `bash`；Windows 上优先
-/// fastsh，没有安装 bash 时退到 PowerShell。
-pub fn ptc_shell_tool_name() -> &'static str {
+/// 只读子智能体使用的 Shell 工具名：除 Windows 外都是 `bash`；Windows 上优先
+/// fastsh，没有安装时退到 PowerShell。
+pub fn subagent_shell_tool_name() -> &'static str {
     #[cfg(windows)]
     {
         if crate::tools::fastsh_available() {
@@ -43,11 +43,8 @@ pub fn ptc_shell_tool_name() -> &'static str {
     }
 }
 
-/// `mode` 下启用的工具名（写入系统提示词）；PTC 只提供一个 Shell 工具。
+/// `mode` 下启用的工具名（写入系统提示词）。
 pub fn active_tool_names_for(mode: WorkMode) -> Vec<&'static str> {
-    if mode == WorkMode::Ptc {
-        return vec![ptc_shell_tool_name()];
-    }
     let mut names = vec!["read", "write", "edit"];
     #[cfg(windows)]
     {
@@ -72,24 +69,6 @@ pub fn active_tool_names_for(mode: WorkMode) -> Vec<&'static str> {
     names
 }
 
-/// PTC 模式的唯一 Shell 工具（见 [`ptc_shell_tool_name`]）。
-fn ptc_shell_tool(env: Arc<WorkspaceEnv>, workspace: &std::path::Path) -> Arc<dyn AgentTool> {
-    #[cfg(windows)]
-    {
-        if let Some(fastsh) = crate::tools::find_fastsh() {
-            return Arc::new(crate::tools::FastshTool::new(
-                fastsh,
-                workspace.to_path_buf(),
-            ));
-        }
-        if !git_bash_available() {
-            return create_powershell_tool(env);
-        }
-    }
-    let _ = workspace;
-    create_bash_tool(env, None)
-}
-
 pub(super) fn build_tools(
     paths: &AppPaths,
     workspace: &std::path::Path,
@@ -100,9 +79,6 @@ pub(super) fn build_tools(
     questions: Arc<crate::ask_user::AskUserBroker>,
 ) -> Vec<Arc<dyn AgentTool>> {
     let env = Arc::new(WorkspaceEnv::new(workspace.to_path_buf()));
-    if mode == WorkMode::Ptc {
-        return vec![ptc_shell_tool(env, workspace)];
-    }
     let write: Arc<dyn AgentTool> = Arc::new(SnapshotTool::new(
         create_write_tool(env.clone()),
         paths.clone(),

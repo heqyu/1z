@@ -6,7 +6,7 @@ use crate::config::AppConfig;
 use crate::daemon::protocol::{ForkKind, Request, Response, RunSnapshot};
 use crate::mode::WorkMode;
 use crate::session::{Session, SessionStore};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// All socket commands enter here so lifecycle checks precede any mutation.
@@ -53,7 +53,6 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
             model_config,
             mode,
         } => {
-            let mut text = text;
             let mut config = AppConfig::load_or_default(&state.paths);
             let session = {
                 let store = lock_store(state)?;
@@ -84,11 +83,6 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
                 if let Some(mode) = mode {
                     apply_session_mode(&mut session, mode)?;
                 }
-                if std::mem::take(&mut session.mode_state.rolled_back) {
-                    // Tell the model that the files it remembers changing are back to the
-                    // snapshot, with the message that follows the rollback.
-                    text = format!("{}\n\n{text}", crate::mode::ROLLBACK_NOTICE);
-                }
                 if let Some(keep) = rewind_to {
                     store.rewind_session(&mut session, keep)?;
                 } else {
@@ -107,7 +101,6 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
                 mcp_overrides,
                 disabled_skills,
                 mode: session.mode,
-                mode_state: session.mode_state.clone(),
             };
             state
                 .service
@@ -376,26 +369,6 @@ fn execute_request(state: &ServerState, request: Request) -> Result<Response, St
                 session.workspace = workspace.to_string_lossy().to_string();
             }
             apply_session_mode(&mut session, mode)?;
-            store.save_meta(&mut session)?;
-            Ok(Response::SessionUpdated { session })
-        }
-        Request::RollbackCheckpoint { session_id } => {
-            let session = {
-                let store = lock_store(state)?;
-                store
-                    .try_load(&session_id)?
-                    .ok_or_else(|| "会话不存在".to_string())?
-            };
-            let commit = session
-                .mode_state
-                .checkpoint
-                .clone()
-                .ok_or_else(|| "该会话没有可回退的工作区快照".to_string())?;
-            // The rollback runs git over the whole workspace; keep the store unlocked meanwhile.
-            crate::checkpoint::rollback(&state.paths, Path::new(&session.workspace), &commit)?;
-            let store = lock_store(state)?;
-            let mut session = store.try_load(&session_id)?.unwrap_or(session);
-            session.mode_state.rolled_back = true;
             store.save_meta(&mut session)?;
             Ok(Response::SessionUpdated { session })
         }

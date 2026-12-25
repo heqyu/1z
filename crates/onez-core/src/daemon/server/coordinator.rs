@@ -697,23 +697,6 @@ fn coordinate(
                 );
             }
         }
-        UiEvent::ModeStateChanged { session_id, state } => {
-            let Some(handle) = hub.active_session(session_id) else {
-                return;
-            };
-            {
-                let mut session = lock_session(&handle);
-                session.mode_state = state.clone();
-                let _ = store_guard(store).save_meta(&mut session);
-            }
-            hub.mutate_and_send_all(
-                vec![UiEventWire::ModeStateChanged {
-                    session_id: session_id.clone(),
-                    state: state.clone(),
-                }],
-                |_| {},
-            );
-        }
         UiEvent::TodosUpdated { session_id, todos } => {
             let Some(handle) = hub.active_session(session_id) else {
                 return;

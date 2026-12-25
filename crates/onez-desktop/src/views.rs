@@ -196,7 +196,6 @@ impl OnezApp {
         self.provider_dialog(ui);
         self.rename_session_dialog(ui);
         self.rewind_dialog(ui);
-        self.rollback_dialog(ui);
         self.delete_dialogs(ui);
         self.restart_daemon_dialog(ui);
         self.restart_client_dialog(ui);

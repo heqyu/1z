@@ -564,8 +564,8 @@ mod tests {
     }
 
     #[test]
-    fn started_session_locks_mode_and_supports_checkpoint_rollback() {
-        use crate::mode::{WorkMode, ROLLBACK_NOTICE};
+    fn started_session_locks_mode() {
+        use crate::mode::WorkMode;
         use crate::llm::providers::faux::FauxStep;
 
         let root = std::env::temp_dir().join(format!(
@@ -574,7 +574,6 @@ mod tests {
         ));
         let workspace = root.join("ws");
         std::fs::create_dir_all(&workspace).unwrap();
-        std::fs::write(workspace.join("keep.txt"), "before").unwrap();
         let paths = AppPaths::at(root.join("home"));
         let script = FauxScript::new();
         script.set_responses(vec![
@@ -583,8 +582,6 @@ mod tests {
                 serde_json::json!({"path": "made.txt", "content": "made by the run"}),
             ),
             FauxStep::text("DONE"),
-            FauxStep::text("PTC DONE"),
-            FauxStep::text("AFTER ROLLBACK"),
         ]);
         let provider = FauxProvider::new(script);
         let model = provider.default_model().clone();
@@ -620,7 +617,7 @@ mod tests {
             .unwrap();
         assert!(
             client
-                .set_session_mode(session_id, &workspace, WorkMode::Ptc)
+                .set_session_mode(session_id, &workspace, WorkMode::Blank)
                 .is_err(),
             "the mode is fixed while the run is active"
         );
@@ -628,9 +625,6 @@ mod tests {
 
         let session = store.load(session_id).expect("persisted session");
         assert_eq!(session.mode, WorkMode::Collab);
-        assert!(session.mode_state.checkpoint.is_none());
-        assert!(!paths.checkpoints_dir().exists());
-        assert!(client.rollback_checkpoint(session_id).is_err());
         assert_eq!(session.trace.turn_traces[0].mode, Some(WorkMode::Collab));
         assert_eq!(
             std::fs::read_to_string(workspace.join("made.txt")).unwrap(),
@@ -638,71 +632,11 @@ mod tests {
         );
 
         // Once a session has messages, switching to any other mode is rejected.
-        for target in [WorkMode::Ptc, WorkMode::Blank] {
-            let locked = client
-                .set_session_mode(session_id, &workspace, target)
-                .unwrap_err();
-            assert!(locked.contains("新建会话"), "{locked}");
-        }
+        let locked = client
+            .set_session_mode(session_id, &workspace, WorkMode::Blank)
+            .unwrap_err();
+        assert!(locked.contains("新建会话"), "{locked}");
 
-        // A PTC run creates a pre-run workspace snapshot that can be rolled back.
-        let ptc_session_id = "s-daemon-ptc";
-        client
-            .start_run_in_mode(
-                ptc_session_id,
-                &workspace,
-                "inspect workspace".into(),
-                Vec::new(),
-                Default::default(),
-                Vec::new(),
-                None,
-                crate::SessionModelConfig::default(),
-                Some(WorkMode::Ptc),
-            )
-            .unwrap();
-        wait_run_finished(&rx, ptc_session_id);
-        let ptc_session = store.load(ptc_session_id).expect("persisted ptc session");
-        assert_eq!(ptc_session.mode, WorkMode::Ptc);
-        assert!(ptc_session.mode_state.checkpoint.is_some());
-
-        std::fs::write(workspace.join("keep.txt"), "after").unwrap();
-        std::fs::write(workspace.join("later.txt"), "after").unwrap();
-        let rolled = client.rollback_checkpoint(ptc_session_id).unwrap();
-        assert!(rolled.mode_state.rolled_back);
-        assert!(!workspace.join("later.txt").exists());
-        assert!(workspace.join("made.txt").exists());
-        assert_eq!(
-            std::fs::read_to_string(workspace.join("keep.txt")).unwrap(),
-            "before"
-        );
-
-        client
-            .start_run(
-                ptc_session_id,
-                &workspace,
-                "what now".into(),
-                Vec::new(),
-                Default::default(),
-                Vec::new(),
-            )
-            .unwrap();
-        wait_run_finished(&rx, ptc_session_id);
-        let session = store.load(ptc_session_id).expect("persisted ptc session");
-        assert!(!session.mode_state.rolled_back);
-        let last_user = session
-            .messages
-            .iter()
-            .rev()
-            .find_map(|message| match message {
-                AgentMessage::User(user) => Some(crate::session::user_message_display_text(user)),
-                _ => None,
-            })
-            .expect("user message");
-        assert!(last_user.starts_with(ROLLBACK_NOTICE), "{last_user}");
-        assert!(last_user.ends_with("what now"), "{last_user}");
-
-        let missing = client.rollback_checkpoint("s-daemon-mode-missing");
-        assert!(missing.is_err());
         drop(client);
         drop(guard);
         let _ = std::fs::remove_dir_all(root);

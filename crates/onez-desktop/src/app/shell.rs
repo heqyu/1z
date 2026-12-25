@@ -370,7 +370,6 @@ impl App for OnezApp {
             || self.pending_delete_memory.is_some()
             || self.pending_delete_provider.is_some()
             || self.pending_rewind.is_some()
-            || self.pending_rollback.is_some()
             || self.pending_rename_session.is_some()
             || self.pending_restart_daemon
             || self.pending_restart_client;

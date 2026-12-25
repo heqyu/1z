@@ -1,13 +1,11 @@
-//! Build file and turn summaries from mutation history or checkpoint contents, without rendering.
+//! Build file and turn summaries from mutation history, without rendering.
 
 use super::{file_basename, workspace_relative, ChangedFile, ChangedTurn};
 use crate::app::find_tool_result;
-use onez_core::checkpoint::{CheckpointChange, CheckpointFile};
 use onez_core::diff::{self as file_diff, ChangeKind as FileChangeKind};
 use onez_core::session::{self, Session};
 use onez_core::types::{AgentMessage, Content, ToolResultMessage};
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -258,123 +256,6 @@ pub(super) fn collect_changes(
         .filter(|turn: &ChangedTurn| !turn.files.is_empty())
         .collect();
     (overall, turns)
-}
-
-/// Longest file list read back from a workspace snapshot for the Changes panel.
-const SNAPSHOT_CHANGES_MAX_FILES: usize = 200;
-/// Largest file whose content is loaded for an inline diff of a snapshot change.
-const SNAPSHOT_CHANGES_MAX_BYTES: usize = 1024 * 1024;
-
-/// Changes of a session whose files are edited through the shell: everything that differs
-/// between the run's workspace snapshot and the files on disk, attributed to the latest turn.
-pub(super) fn collect_snapshot_changes(
-    session: &Session,
-    paths: &onez_core::AppPaths,
-    fallback_workspace: &Path,
-    commit: &str,
-) -> (Vec<ChangedFile>, Vec<ChangedTurn>) {
-    let workspace = if session.workspace.is_empty() {
-        fallback_workspace.to_path_buf()
-    } else {
-        PathBuf::from(&session.workspace)
-    };
-    let Ok(changed) = onez_core::checkpoint::changes(paths, &workspace, commit) else {
-        return (Vec::new(), Vec::new());
-    };
-    let mut files: Vec<ChangedFile> = changed
-        .into_iter()
-        .take(SNAPSHOT_CHANGES_MAX_FILES)
-        .map(|entry| snapshot_changed_file(paths, &workspace, commit, entry))
-        .collect();
-    classify_snapshot_artifacts(&mut files, &workspace);
-    let mut turn_index = 0usize;
-    let mut prompt = String::new();
-    for message in &session.messages {
-        if let AgentMessage::User(user) = message {
-            turn_index += 1;
-            prompt = session::user_message_display_text(user);
-        }
-    }
-    let turns = if files.is_empty() || turn_index == 0 {
-        Vec::new()
-    } else {
-        vec![ChangedTurn {
-            index: turn_index,
-            prompt,
-            files: files.clone(),
-        }]
-    };
-    (files, turns)
-}
-
-fn snapshot_changed_file(
-    paths: &onez_core::AppPaths,
-    workspace: &Path,
-    commit: &str,
-    entry: CheckpointFile,
-) -> ChangedFile {
-    let existed_before = entry.change != CheckpointChange::Added;
-    let existed_after = entry.change != CheckpointChange::Deleted;
-    let kind = match entry.change {
-        CheckpointChange::Added => FileChangeKind::Added,
-        CheckpointChange::Modified => FileChangeKind::Modified,
-        CheckpointChange::Deleted => FileChangeKind::Deleted,
-    };
-    let old = if existed_before {
-        onez_core::checkpoint::file_at(paths, workspace, commit, &entry.path)
-            .and_then(snapshot_text)
-    } else {
-        Some(String::new())
-    };
-    let new = if existed_after {
-        fs::read(workspace.join(&entry.path))
-            .ok()
-            .and_then(snapshot_text)
-    } else {
-        Some(String::new())
-    };
-    // Binary and oversized files are listed without content: no inline diff, no per-file rollback.
-    let (old, new, has_success) = match (old, new) {
-        (Some(old), Some(new)) => (old, new, true),
-        _ => (String::new(), String::new(), false),
-    };
-    let (added, removed) = file_diff::line_changes(&old, &new);
-    ChangedFile {
-        path: entry.path,
-        added,
-        removed,
-        kind,
-        running: false,
-        has_success,
-        old,
-        new,
-        existed_before,
-        existed_after,
-        artifact: false,
-    }
-}
-
-/// Marks new files under the scratch directory or covered by the project's ignore rules. Shell
-/// provenance is no signal here: every file of such a run is written through the shell.
-fn classify_snapshot_artifacts(files: &mut [ChangedFile], workspace: &Path) {
-    let ignored = git_ignored_paths(workspace, files);
-    for file in files.iter_mut() {
-        if file.existed_before {
-            continue;
-        }
-        let rel = normalize_rel(&file.path, workspace);
-        file.artifact = rel == ".1z/tmp"
-            || rel.starts_with(".1z/tmp/")
-            || rel.contains("/.1z/tmp/")
-            || ignored.contains(&rel);
-    }
-}
-
-fn snapshot_text(bytes: Vec<u8>) -> Option<String> {
-    if bytes.len() > SNAPSHOT_CHANGES_MAX_BYTES {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
 }
 
 fn finalize_changed_file(acc: FileAccumulator) -> ChangedFile {
@@ -679,7 +560,6 @@ fn fallback_kind(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use onez_core::{util, WorkMode};
 
     fn changed(path: &str, existed_before: bool, kind: FileChangeKind, new: &str) -> ChangedFile {
         ChangedFile {
@@ -695,72 +575,6 @@ mod tests {
             existed_after: true,
             artifact: false,
         }
-    }
-
-    #[test]
-    fn snapshot_changes_compare_the_run_snapshot_with_the_workspace() {
-        use onez_core::types::{UserContent, UserMessage};
-
-        let root =
-            std::env::temp_dir().join(format!("onez-desktop-snapshot-{}", util::new_id("t")));
-        let workspace = root.join("project");
-        fs::create_dir_all(workspace.join("src")).unwrap();
-        fs::write(workspace.join("src/keep.txt"), "one\ntwo\n").unwrap();
-        fs::write(workspace.join("gone.txt"), "bye\n").unwrap();
-        let paths = onez_core::AppPaths::at(root.join("home"));
-        let mut session = Session::new(&workspace);
-        session.mode = WorkMode::Ptc;
-        session.messages = vec![AgentMessage::User(UserMessage::new(
-            UserContent::Text(onez_core::prompt::wrap_user_query("整理文件", false)),
-            1,
-        ))];
-        let checkpoint = onez_core::checkpoint::create(&paths, &workspace, &session.id).unwrap();
-        fs::write(workspace.join("src/keep.txt"), "one\n2\nthree\n").unwrap();
-        fs::remove_file(workspace.join("gone.txt")).unwrap();
-        fs::write(workspace.join("new.txt"), "hello\n").unwrap();
-        fs::write(workspace.join("blob.bin"), [0u8, 159, 146, 150]).unwrap();
-
-        let (overall, turns) =
-            collect_snapshot_changes(&session, &paths, &workspace, &checkpoint.commit);
-        let find = |path: &str| {
-            overall
-                .iter()
-                .find(|file| file.path == path)
-                .unwrap_or_else(|| panic!("{path} missing from {:?}", paths_of(&overall)))
-        };
-        assert_eq!(overall.len(), 4, "{:?}", paths_of(&overall));
-
-        let keep = find("src/keep.txt");
-        assert_eq!(keep.kind, FileChangeKind::Modified);
-        assert_eq!((keep.added, keep.removed), (2, 1));
-        assert_eq!(keep.old, "one\ntwo\n");
-        assert_eq!(keep.new, "one\n2\nthree\n");
-        assert!(keep.existed_before && keep.existed_after && keep.has_success);
-
-        let gone = find("gone.txt");
-        assert_eq!(gone.kind, FileChangeKind::Deleted);
-        assert_eq!((gone.added, gone.removed), (0, 1));
-        assert!(gone.existed_before && !gone.existed_after && gone.has_success);
-
-        let new = find("new.txt");
-        assert_eq!(new.kind, FileChangeKind::Added);
-        assert_eq!((new.added, new.removed), (1, 0));
-        assert!(!new.existed_before && new.has_success && !new.artifact);
-
-        let blob = find("blob.bin");
-        assert_eq!(blob.kind, FileChangeKind::Added);
-        assert!(!blob.has_success && blob.old.is_empty() && blob.new.is_empty());
-
-        assert_eq!(turns.len(), 1);
-        assert_eq!(turns[0].index, 1);
-        assert_eq!(turns[0].prompt, "整理文件");
-        assert_eq!(turns[0].files.len(), 4);
-
-        let _ = fs::remove_dir_all(root);
-    }
-
-    fn paths_of(files: &[ChangedFile]) -> Vec<&str> {
-        files.iter().map(|file| file.path.as_str()).collect()
     }
 
     #[test]

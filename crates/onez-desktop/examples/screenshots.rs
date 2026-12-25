@@ -18,7 +18,7 @@ use onez_desktop::app::{
 use onez_desktop::theme as app_theme;
 use onez_core::config::{ProviderForm, ProviderModelForm};
 use onez_core::paths::display_path;
-use onez_core::{ModeState, WorkMode};
+use onez_core::WorkMode;
 
 mod onez_ai_types {
     pub use onez_core::llm::types::*;
@@ -726,31 +726,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.config.role = "游戏客户端开发：负责战斗模块的客户端逻辑与表现".into();
     render(&mut app, &out_dir, "18_settings_modes_light.png", true)?;
 
-    // 19: PTC conversation with a snapshot and rollback confirmation.
+    // 24: blank mode has no system prompt.
     app.page = Page::Task;
     app.open_session(&active.id);
-    let checkpoint = onez_core::checkpoint::create(&paths, &project, &active.id)?;
-    write_file(&project.join("tools/scan_assets.py"), "print('scan')\n");
-    write_file(&project.join("README.md"), "# demo\n\n整理后的说明。\n");
-    if let Some(session) = app.session.as_mut() {
-        session.mode = WorkMode::Ptc;
-        session.mode_state = ModeState {
-            checkpoint: Some(checkpoint.commit.clone()),
-            rolled_back: false,
-        };
-    }
-    app.right_tab = RightTab::Changes;
-    render(&mut app, &out_dir, "23_ptc_changes_light.png", true)?;
-
-    // 22: rollback confirmation.
-    app.begin_rollback_run();
-    render(&mut app, &out_dir, "22_rollback_dialog_light.png", true)?;
-    app.cancel_rollback_run();
-
-    // 24: blank mode has no system prompt.
     if let Some(session) = app.session.as_mut() {
         session.mode = WorkMode::Blank;
-        session.mode_state = ModeState::default();
     }
     app.right_tab = RightTab::Config;
     render(&mut app, &out_dir, "24_blank_prompt_light.png", true)?;

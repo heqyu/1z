@@ -38,7 +38,7 @@ fn collab_prompt_guides_ask_user_question_usage_and_boundaries() {
     assert!(prompt.contains("blocked or stuck"));
     assert!(prompt.contains("Do NOT use it for small decisions"));
     assert!(!prompt.contains("{{"));
-    assert!(!active_tool_names_for(crate::WorkMode::Ptc)
+    assert!(active_tool_names_for(crate::WorkMode::Blank)
         .contains(&crate::ask_user::ASK_USER_QUESTION_TOOL));
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
@@ -369,7 +369,6 @@ fn prompt_images_and_read_tool_images_reach_the_model() {
             mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode: Default::default(),
-            mode_state: Default::default(),
         })
         .unwrap();
     let events = wait_finished(&rx, Duration::from_secs(10), |_| {});
@@ -541,7 +540,6 @@ fn context_budget_trims_model_request_but_keeps_visible_history() {
             mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode: Default::default(),
-            mode_state: Default::default(),
         })
         .unwrap();
     let events = wait_finished(&rx, Duration::from_secs(10), |_| {});
@@ -640,7 +638,6 @@ fn context_budget_trims_tool_loop_steps_within_one_turn() {
             mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode: Default::default(),
-            mode_state: Default::default(),
         })
         .unwrap();
     let events = wait_finished(&rx, Duration::from_secs(15), |_| {});

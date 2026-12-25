@@ -111,7 +111,6 @@ mod tests {
             session_id: None,
             message_count: 0,
             live: false,
-            snapshot: None,
             overall: vec![file("main.rs", false, 3)],
             turns: vec![
                 ChangedTurn {

@@ -2,7 +2,6 @@
 
 use cpui::IconName;
 use onez_core::agent::UiEvent;
-use onez_core::checkpoint::CheckpointFile;
 use onez_core::commands::BuiltinCommand;
 use onez_core::config::{PresetLevel, ProviderForm};
 use onez_core::daemon::DaemonSnapshot;
@@ -119,7 +118,7 @@ impl SettingsSection {
             SettingsSection::Model => {
                 "model 模型 上下文窗口 思考强度 review 审查 subagent 子智能体"
             }
-            SettingsSection::Modes => "mode modes 工作模式 职责 角色 role 人机协作 ptc 空白",
+            SettingsSection::Modes => "mode modes 工作模式 职责 角色 role 人机协作 空白",
             SettingsSection::Providers => "providers provider 服务商 api key 接口",
             SettingsSection::Mcp => "mcp 连接器 服务",
             SettingsSection::Shortcuts => "shortcuts shortcut 快捷键 键盘",
@@ -635,13 +634,6 @@ pub enum PendingRewind {
         message_index: usize,
         prompt: String,
     },
-}
-
-/// Workspace rollback awaiting confirmation, with the files that differ from the snapshot.
-#[derive(Debug, Clone)]
-pub struct PendingRollback {
-    pub session_id: String,
-    pub files: Result<Vec<CheckpointFile>, String>,
 }
 
 #[cfg(test)]

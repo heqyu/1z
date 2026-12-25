@@ -11,13 +11,11 @@
 //! - [`session`]: persisted conversations and forking from a user message
 //! - [`diff`]: before/after snapshots of `write` / `edit` mutations and diff helpers
 //! - [`agent`]: the run service with append-to-queue, interrupt-and-send and abort
-//! - [`mode`]: work modes (blank, collab, PTC) and their per-session state
-//! - [`checkpoint`]: workspace snapshots in a shadow git repository, with rollback
+//! - [`mode`]: work modes (blank, collab)
 //! - [`markdown`]: a compact Markdown parser for rendering replies
 
 pub mod agent;
 pub mod ask_user;
-pub mod checkpoint;
 pub mod commands;
 pub mod compact;
 pub mod config;
@@ -48,7 +46,7 @@ pub mod workspace_badge;
 pub use agent::{AgentService, RunRequest, UiEvent};
 pub use config::{AppConfig, AppearancePref, ModelInfo, ProviderForm, ProviderModelForm, SessionModelConfig};
 pub use context::WorkspaceContext;
-pub use mode::{ModeState, WorkMode};
+pub use mode::WorkMode;
 pub use paths::AppPaths;
 pub use llm::ThinkingLevel;
 pub use session::{Session, SessionStore, SessionSummary};

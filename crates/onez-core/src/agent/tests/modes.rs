@@ -1,4 +1,4 @@
-//! Tool availability, checkpoints and work-mode request shapes.
+//! Tool availability and work-mode request shapes.
 
 use super::*;
 
@@ -8,7 +8,6 @@ fn start_in_mode(
     session_id: &str,
     text: &str,
     mode: WorkMode,
-    mode_state: ModeState,
 ) {
     service
         .start_run(RunRequest {
@@ -22,28 +21,15 @@ fn start_in_mode(
             mcp_overrides: Default::default(),
             disabled_skills: Vec::new(),
             mode,
-            mode_state,
         })
         .unwrap();
 }
 
-fn last_mode_state(events: &[UiEvent]) -> Option<ModeState> {
-    events.iter().rev().find_map(|event| match event {
-        UiEvent::ModeStateChanged { state, .. } => Some(state.clone()),
-        _ => None,
-    })
-}
-
 #[test]
-fn ptc_exposes_one_shell_tool_and_no_mcp_section() {
-    assert_eq!(
-        active_tool_names_for(WorkMode::Ptc),
-        vec![ptc_shell_tool_name()]
-    );
+fn collab_and_blank_share_tools_except_subagent() {
     assert_eq!(active_tool_names_for(WorkMode::Collab), active_tool_names());
     assert!(active_tool_names_for(WorkMode::Collab).contains(&"subagent"));
     assert!(!active_tool_names_for(WorkMode::Blank).contains(&"subagent"));
-    assert!(!active_tool_names_for(WorkMode::Ptc).contains(&"subagent"));
     let collab_without_subagent: Vec<&str> = active_tool_names_for(WorkMode::Collab)
         .into_iter()
         .filter(|name| *name != "subagent")
@@ -53,20 +39,9 @@ fn ptc_exposes_one_shell_tool_and_no_mcp_section() {
         collab_without_subagent
     );
 
-    let (paths, workspace) = temp_workspace("ptc-tools");
+    let (paths, workspace) = temp_workspace("mode-tools");
     let notify: Notify = Arc::new(|_| {});
     let broker = || std::sync::Arc::new(crate::ask_user::AskUserBroker::default());
-    let tools = build_tools(
-        &paths,
-        &workspace,
-        &notify,
-        "s-ptc",
-        WorkMode::Ptc,
-        None,
-        broker(),
-    );
-    assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0].schema().name, ptc_shell_tool_name());
     let collab_tools = build_tools(
         &paths,
         &workspace,
@@ -100,19 +75,6 @@ fn ptc_exposes_one_shell_tool_and_no_mcp_section() {
         .any(|tool| tool.schema().name == "subagent"));
 
     let servers = vec!["docs".to_string()];
-    let ptc_prompt = assemble_system_prompt_with(
-        &paths,
-        &workspace,
-        "m",
-        &PromptOptions {
-            mode: WorkMode::Ptc,
-            mcp_servers: &servers,
-            ..PromptOptions::default()
-        },
-    );
-    assert!(!ptc_prompt.is_empty());
-    assert!(!ptc_prompt.contains("## MCP"));
-    assert!(!ptc_prompt.contains("{{"));
     let collab_prompt = assemble_system_prompt_with(
         &paths,
         &workspace,
@@ -133,16 +95,6 @@ fn ptc_exposes_one_shell_tool_and_no_mcp_section() {
         false,
     );
     assert!(!context.contains("## MCP"));
-    assert_eq!(
-        checkpoint_prompt_section(
-            &paths,
-            &workspace,
-            WorkMode::Collab,
-            Some("abc"),
-            CheckpointSection::Unavailable,
-        ),
-        CheckpointSection::None
-    );
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
 
@@ -164,7 +116,7 @@ fn blank_mode_has_no_system_prompt() {
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
 }
 
-fn request_shape(mode: WorkMode, tag: &str) -> (Option<String>, Vec<String>, Option<ModeState>) {
+fn request_shape(mode: WorkMode, tag: &str) -> (Option<String>, Vec<String>) {
     let (paths, workspace) = temp_workspace(tag);
     let seen = Arc::new(Mutex::new(Vec::<(Option<String>, Vec<String>)>::new()));
     let seen_step = seen.clone();
@@ -181,27 +133,25 @@ fn request_shape(mode: WorkMode, tag: &str) -> (Option<String>, Vec<String>, Opt
         },
     )]);
     let (service, rx) = service_with(&paths, faux_binding(script));
-    start_in_mode(&service, &workspace, tag, "hi", mode, ModeState::default());
+    start_in_mode(&service, &workspace, tag, "hi", mode);
     let events = wait_finished(&rx, Duration::from_secs(20), |_| {});
     assert!(events
         .iter()
         .any(|event| matches!(event, UiEvent::RunFinished { error: None, .. })));
     let (system, tools) = seen.lock().unwrap().first().cloned().expect("one request");
-    let state = last_mode_state(&events);
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
-    (system, tools, state)
+    (system, tools)
 }
 
 #[test]
 fn blank_request_has_no_system_message_and_keeps_the_tools() {
-    let (system, tools, state) = request_shape(WorkMode::Blank, "s-blank-request");
+    let (system, tools) = request_shape(WorkMode::Blank, "s-blank-request");
     assert_eq!(system, None);
     let expected: Vec<String> = active_tool_names_for(WorkMode::Blank)
         .iter()
         .map(|name| name.to_string())
         .collect();
     assert_eq!(tools, expected);
-    assert_eq!(state, None);
 }
 
 #[test]
@@ -215,15 +165,4 @@ fn builtin_tool_schema_tokens_include_subagent_only_in_collab() {
         "collab should include the subagent schema: collab={collab}, blank={blank}"
     );
     let _ = std::fs::remove_dir_all(paths.home.parent().unwrap());
-}
-
-#[test]
-fn ptc_request_carries_one_tool_and_a_snapshot() {
-    let (system, tools, state) = request_shape(WorkMode::Ptc, "s-ptc-request");
-    let system = system.expect("ptc has a system prompt");
-    assert!(system.contains("exactly one tool"));
-    assert!(!system.contains("## MCP"));
-    assert_eq!(tools, vec![ptc_shell_tool_name().to_string()]);
-    let state = state.expect("the snapshot is published");
-    assert!(state.checkpoint.is_some());
 }

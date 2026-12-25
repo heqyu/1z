@@ -1,7 +1,7 @@
 //! Prompt assembly. Two layers keep the prompt-cache prefix stable:
 //!
 //! - the **system prompt** is static: the mode template with its fixed placeholders filled
-//!   (`role`, `checkpoint`, `tools`) and every session-varying section left to the context;
+//!   (`role`, `tools`) and every session-varying section left to the context;
 //! - the **session context** is built once when a session starts and sent as its first user
 //!   message: workspace paths, scratch directory, git baseline, project instructions, memory and
 //!   skills.
@@ -39,11 +39,6 @@ pub struct ModePrompt<'a> {
     pub mode: WorkMode,
     /// The user's role and scope of responsibility (`{{role}}`).
     pub role: Option<&'a str>,
-    /// Workspace snapshot of the current run (`{{checkpoint}}`); rendered with the user turn,
-    /// never in the static system prompt.
-    pub checkpoint: CheckpointSection,
-    /// User-level memory directory; PTC names it so notes can be read with the shell.
-    pub user_memory_dir: Option<&'a Path>,
 }
 
 /// Inputs of the session context message built when a session starts.
@@ -57,8 +52,6 @@ pub struct SessionContextParts<'a> {
     /// Standing instruction files; user-level entries are excluded (they live in the system
     /// prompt) and workspace entries are included here.
     pub context_files: &'a [ContextFile],
-    /// Memory directories named in the PTC read-only memory section.
-    pub user_memory_dir: Option<&'a Path>,
     /// MCP servers active for this session (empty when the mode does not connect MCP).
     pub mcp_servers: &'a [String],
     /// Work mode of the session, so the context can describe mode-specific resources.
@@ -68,34 +61,14 @@ pub struct SessionContextParts<'a> {
     pub fresh: bool,
 }
 
-/// What the `{{checkpoint}}` placeholder renders.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum CheckpointSection {
-    /// The mode takes no checkpoint; the placeholder renders nothing.
-    #[default]
-    None,
-    /// The snapshot is taken when the run starts (prompt previews outside a run).
-    Pending,
-    /// Taking the snapshot failed.
-    Unavailable,
-    /// A snapshot exists; the commands are ready to paste into the shell.
-    Snapshot {
-        commit: String,
-        stat_command: String,
-        diff_command: String,
-    },
-}
-
 /// Built-in collab template, the fallback when no template file can be read from disk.
 pub const DEFAULT_SYSTEM_TEMPLATE: &str = include_str!("../../../prompts/modes/collab.md");
-const PTC_TEMPLATE: &str = include_str!("../../../prompts/modes/ptc.md");
 
 /// Built-in template of a mode; empty for the blank mode.
 pub fn default_mode_template(mode: WorkMode) -> &'static str {
     match mode {
         WorkMode::Blank => "",
         WorkMode::Collab => DEFAULT_SYSTEM_TEMPLATE,
-        WorkMode::Ptc => PTC_TEMPLATE,
     }
 }
 
@@ -193,7 +166,6 @@ const MEMORY_TOOL_NAMES: &[&str] = &[
 ];
 
 const BROWSE_WITH_TOOLS: &str = "use memory_list / memory_read to browse";
-const BROWSE_WITH_SHELL: &str = "list the memory directories above with the shell to browse";
 
 /// Takes up to `budget` characters from one index, marking truncation; empty stays `(empty)`.
 fn index_within_budget(text: &str, budget: &mut usize, browse_hint: &str) -> String {
@@ -224,25 +196,6 @@ fn memory_indexes(memory: &MemoryState, browse_hint: &str) -> String {
     out
 }
 
-/// Memory section of the PTC mode: there are no memory tools, so the notes are presented as
-/// files the shell can read.
-fn shell_memory_section(memory: &MemoryState, user_dir: Option<&Path>, workspace: &Path) -> String {
-    let mut out = String::from(
-        "## Memory\nDurable notes saved across conversations, stored as Markdown files on disk. \
-The indexes below list them as `[Title](file.md)`; read a note with the shell when it is \
-relevant, and treat the notes as read-only.\n",
-    );
-    if let Some(dir) = user_dir {
-        out.push_str(&format!("- User memory directory: {}\n", dir.to_string_lossy()));
-    }
-    out.push_str(&format!(
-        "- Project memory directory: {}\n",
-        AppPaths::project_memory_dir(workspace).to_string_lossy()
-    ));
-    out.push_str(&memory_indexes(memory, BROWSE_WITH_SHELL));
-    out
-}
-
 fn role_section(role: Option<&str>) -> String {
     match role.map(str::trim).filter(|role| !role.is_empty()) {
         Some(role) => format!("## User role\n<user_role>\n{role}\n</user_role>"),
@@ -250,30 +203,6 @@ fn role_section(role: Option<&str>) -> String {
 (languages, directory layout, AGENTS.md, commit history) and state your assumption in one line \
 the first time it affects a decision."
             .to_string(),
-    }
-}
-
-pub fn checkpoint_section(checkpoint: &CheckpointSection) -> String {
-    match checkpoint {
-        CheckpointSection::None => String::new(),
-        CheckpointSection::Pending => "## Checkpoint\nA snapshot of the workspace is taken when \
-the run starts; its id and the commands to diff against it appear here."
-            .to_string(),
-        CheckpointSection::Unavailable => "## Checkpoint\nNo snapshot is available for this run. \
-Be extra careful: list every changed, created and deleted file in the report."
-            .to_string(),
-        CheckpointSection::Snapshot {
-            commit,
-            stat_command,
-            diff_command,
-        } => format!(
-            "## Checkpoint\nThe workspace state before this run is saved as a snapshot. Use it \
-to review your own changes and to describe rollback in the report.\n\
-- Snapshot: {commit}\n\
-- Show changed files: {stat_command}\n\
-- Show full diff: {diff_command}\n\
-- Rollback: the \"回退本次运行\" button in the session restores the workspace to this snapshot."
-        ),
     }
 }
 
@@ -397,7 +326,6 @@ pub fn build_system_prompt_with_template(parts: &PromptParts<'_>, template: &str
         &static_template,
         &[
             ("role", &role),
-            ("checkpoint", ""),
             ("mcp", ""),
             ("environment", ""),
             ("goal", ""),
@@ -450,11 +378,7 @@ pub fn build_session_context(parts: &SessionContextParts<'_>) -> String {
         out.push_str("</project_context>\n");
     }
     out.push('\n');
-    let memory = if parts.mode == WorkMode::Ptc {
-        shell_memory_section(parts.memory, parts.user_memory_dir, parts.workspace)
-    } else {
-        memory_section(parts.memory, &[])
-    };
+    let memory = memory_section(parts.memory, &[]);
     out.push_str(&memory);
     out.push_str("\n\n");
     let skills = format_skills_for_prompt(parts.skills);
@@ -463,7 +387,7 @@ pub fn build_session_context(parts: &SessionContextParts<'_>) -> String {
     } else {
         out.push_str(&format!("### Skills\n{skills}\n"));
     }
-    if parts.mode.uses_mcp() && !parts.mcp_servers.is_empty() {
+    if !parts.mcp_servers.is_empty() {
         out.push_str(&format!(
             "\n### MCP\nTools whose names start with `mcp__` come from configured MCP servers ({}) for this session. Use them like built-in tools when they help.\n",
             parts.mcp_servers.join(", ")
@@ -479,14 +403,10 @@ pub fn wrap_user_query(text: &str, steer: bool) -> String {
     format!("<user_query kind=\"{kind}\">\n{text}\n</user_query>")
 }
 
-/// Builds the full user-turn text: optional checkpoint commands and session goal, then the
-/// query wrapped in `<user_query kind="...">`. Empty checkpoint/goal sections add nothing.
-pub fn user_turn_text(text: &str, steer: bool, checkpoint: &str, goal: &str) -> String {
+/// Builds the full user-turn text: optional session goal, then the query wrapped in
+/// `<user_query kind="...">`. An empty goal section adds nothing.
+pub fn user_turn_text(text: &str, steer: bool, goal: &str) -> String {
     let mut out = String::new();
-    if !checkpoint.trim().is_empty() {
-        out.push_str(checkpoint.trim_end());
-        out.push_str("\n\n");
-    }
     if !goal.trim().is_empty() {
         out.push_str(goal.trim_end());
         out.push_str("\n\n");
@@ -495,9 +415,9 @@ pub fn user_turn_text(text: &str, steer: bool, checkpoint: &str, goal: &str) -> 
     out
 }
 
-/// Strips [`wrap_user_query`] from a stored user message. The text may open with the
-/// checkpoint/goal paragraphs [`user_turn_text`] prepends before the wrapper. A message that is
-/// not wrapped is a bug: there is no unwrapped form.
+/// Strips [`wrap_user_query`] from a stored user message. The text may open with the goal
+/// paragraph [`user_turn_text`] prepends before the wrapper. A message that is not wrapped is
+/// a bug: there is no unwrapped form.
 pub fn unwrap_user_query(text: &str) -> (&str, bool) {
     let marker = "<user_query kind=\"";
     let start = text
@@ -657,7 +577,6 @@ mod tests {
             skills,
             memory,
             context_files,
-            user_memory_dir: None,
             mcp_servers: &[],
             mode,
             fresh,
@@ -752,7 +671,7 @@ mod tests {
             &[],
             &memory,
             &[],
-            WorkMode::Ptc,
+            WorkMode::Collab,
             true,
         ));
         let stale = build_session_context(&context_parts(
@@ -760,7 +679,7 @@ mod tests {
             &[],
             &memory,
             &[],
-            WorkMode::Ptc,
+            WorkMode::Collab,
             false,
         ));
         assert!(!stale.contains("### Git"));
@@ -813,12 +732,12 @@ mod tests {
     }
 
     #[test]
-    fn user_turn_text_prepends_checkpoint_and_goal_before_the_query() {
-        let text = user_turn_text("do it", false, "## Checkpoint\nsnap-1", "## Session goal\n<goal>\nship\n</goal>");
-        assert!(text.starts_with("## Checkpoint\nsnap-1\n\n## Session goal"));
+    fn user_turn_text_prepends_goal_before_the_query() {
+        let text = user_turn_text("do it", false, "## Session goal\n<goal>\nship\n</goal>");
+        assert!(text.starts_with("## Session goal"));
         assert!(text.ends_with("<user_query kind=\"user\">\ndo it\n</user_query>"));
         assert_eq!(unwrap_user_query(&text), ("do it", false));
-        let plain = user_turn_text("do it", true, "", "");
+        let plain = user_turn_text("do it", true, "");
         assert_eq!(plain, "<user_query kind=\"steer\">\ndo it\n</user_query>");
     }
 
@@ -832,7 +751,6 @@ mod tests {
                 mode: ModePrompt {
                     mode: WorkMode::Blank,
                     role: Some("客户端开发"),
-                    ..ModePrompt::default()
                 },
             },
             "CUSTOM {{environment}}",
@@ -854,7 +772,6 @@ mod tests {
         assert!(with_role
             .contains("## User role\n<user_role>\n游戏客户端开发，不负责美术与服务端\n</user_role>"));
         assert!(with_role.contains("## Handoff notes"));
-        assert!(!with_role.contains("## Checkpoint"));
         assert!(!with_role.contains("{{"));
         let without_role = build_system_prompt(&PromptParts {
             user_instructions: &[],
@@ -863,87 +780,6 @@ mod tests {
         });
         assert!(without_role.contains("## User role\nNot configured. Infer the user's role"));
         assert!(!without_role.contains("<user_role>"));
-    }
-
-    #[test]
-    fn checkpoint_sections_remain_available_for_custom_templates() {
-        let snapshot = checkpoint_section(&CheckpointSection::Snapshot {
-            commit: "abc123".into(),
-            stat_command: "git diff --stat abc123".into(),
-            diff_command: "git diff abc123".into(),
-        });
-        assert!(snapshot.contains("- Snapshot: abc123"));
-        assert!(snapshot.contains("- Show changed files: git diff --stat abc123"));
-        assert!(snapshot.contains("- Show full diff: git diff abc123"));
-        assert!(snapshot.contains("回退本次运行"));
-        assert!(checkpoint_section(&CheckpointSection::Unavailable)
-            .contains("No snapshot is available for this run"));
-        assert!(checkpoint_section(&CheckpointSection::Pending)
-            .contains("A snapshot of the workspace is taken when the run starts"));
-    }
-
-    #[test]
-    fn ptc_mode_describes_memory_as_files_and_never_mentions_mcp() {
-        let memory = sample_memory();
-        let user_dir = Path::new("/home/.1z/memory");
-        let mut user_ctx_part = context_parts(
-            Path::new("/ws"),
-            &[],
-            &memory,
-            &[],
-            WorkMode::Ptc,
-            false,
-        );
-        user_ctx_part.user_memory_dir = Some(user_dir);
-        let body = build_session_context(&user_ctx_part);
-        assert!(body.contains("stored as Markdown files on disk"));
-        assert!(body.contains(&format!(
-            "- User memory directory: {}",
-            user_dir.to_string_lossy()
-        )));
-        assert!(body.contains(&format!(
-            "- Project memory directory: {}",
-            AppPaths::project_memory_dir(Path::new("/ws")).to_string_lossy()
-        )));
-        assert!(body.contains("- [Reply style](reply_style.md) — Prefer Chinese replies"));
-        assert!(!body.contains("## MCP"));
-        assert!(!body.contains("memory_read"));
-        assert!(!body.contains("A persistent memory system is available"));
-        let prompt = build_system_prompt(&PromptParts {
-            user_instructions: &[],
-            tools: &["bash"],
-            mode: ModePrompt {
-                mode: WorkMode::Ptc,
-                ..ModePrompt::default()
-            },
-        });
-        assert!(prompt.contains("working in programmatic tool mode"));
-        assert!(prompt.contains("You have exactly one tool: a shell"));
-        assert!(!prompt.contains("## User role"));
-        assert!(!prompt.contains("## Checkpoint"));
-        assert!(!prompt.contains("{{"));
-    }
-
-    #[test]
-    fn ptc_memory_index_truncation_points_at_the_shell() {
-        let memory = MemoryState {
-            project_index: (1..=400)
-                .map(|index| format!("- [Note {index}](note_{index}.md) — description number {index}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            ..Default::default()
-        };
-        let body = build_session_context(&context_parts(
-            Path::new("/ws"),
-            &[],
-            &memory,
-            &[],
-            WorkMode::Ptc,
-            false,
-        ));
-        assert!(body
-            .contains("(index truncated; list the memory directories above with the shell to browse)"));
-        assert!(!body.contains("memory_list"));
     }
 
     #[test]
@@ -1012,12 +848,10 @@ mod tests {
         std::fs::create_dir_all(paths.mode_templates_dir()).unwrap();
         assert_eq!(load_mode_template(&paths, WorkMode::Blank), "");
         assert_eq!(mode_template_path(&paths, WorkMode::Blank), None);
-        assert!(load_mode_template(&paths, WorkMode::Ptc).contains("exactly one tool"));
 
         let legacy = user_template_file(&paths);
         std::fs::write(&legacy, "SYSTEM OVERRIDE\n").unwrap();
         assert!(load_mode_template(&paths, WorkMode::Collab).starts_with("SYSTEM OVERRIDE"));
-        assert!(!load_mode_template(&paths, WorkMode::Ptc).contains("SYSTEM OVERRIDE"));
 
         let collab = user_mode_template_file(&paths, WorkMode::Collab);
         std::fs::write(&collab, "COLLAB OVERRIDE\n").unwrap();
@@ -1025,12 +859,6 @@ mod tests {
         assert_eq!(mode_template_path(&paths, WorkMode::Collab), Some(collab.clone()));
         std::fs::write(&collab, "  \n").unwrap();
         assert!(load_mode_template(&paths, WorkMode::Collab).starts_with("SYSTEM OVERRIDE"));
-
-        let ptc = user_mode_template_file(&paths, WorkMode::Ptc);
-        std::fs::write(&ptc, "PTC OVERRIDE\n\n{{checkpoint}}\n").unwrap();
-        assert!(load_mode_template(&paths, WorkMode::Ptc).starts_with("PTC OVERRIDE"));
-        std::fs::write(&ptc, "").unwrap();
-        assert!(load_mode_template(&paths, WorkMode::Blank).is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 }

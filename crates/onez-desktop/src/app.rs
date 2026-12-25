@@ -15,7 +15,7 @@ mod workspace;
 pub use state::{
     AppEvent, ChangesMode, ComposerDraft, ContextBreakdown, ContextCategory, ContextSlice,
     ImageAttachment, McpProbeEntry, McpProbeState, MemoryPageTab, Page, PendingRewind,
-    PendingRollback, ProviderFormEdit, QuestionDraft, ResolvedPreset, RightTab, RunUi,
+    ProviderFormEdit, QuestionDraft, ResolvedPreset, RightTab, RunUi,
     SelectedImage, SessionStatus, SettingsSection, SidebarMode, SkillForm, SkillListFilter,
     SlashEntry, ToolStatus, ToolUi, TraceFilter, MAX_PENDING_IMAGES,
 };
@@ -208,7 +208,6 @@ pub struct OnezApp {
     pub pending_delete_memory: Option<(onez_core::memory::MemoryScope, String, String)>,
     /// Pending in-place regenerate/edit confirmation when later turns would be replaced.
     pub pending_rewind: Option<PendingRewind>,
-    pub pending_rollback: Option<PendingRollback>,
     pub pending_rename_session: Option<String>,
     pub rename_session_input: String,
     pub memory_input_user: String,
@@ -563,7 +562,6 @@ impl OnezApp {
             memory_index_open: false,
             pending_delete_memory: None,
             pending_rewind: None,
-            pending_rollback: None,
             pending_rename_session: None,
             rename_session_input: String::new(),
             memory_input_user: String::new(),

@@ -237,17 +237,6 @@ impl OnezApp {
                     }
                 }
             }
-            UiEvent::ModeStateChanged { session_id, state } => {
-                if let Some(session) = self.session.as_mut() {
-                    if session.id == session_id {
-                        // A new snapshot changes what the Changes panel compares against.
-                        if session.mode_state.checkpoint != state.checkpoint {
-                            self.changes_cache = None;
-                        }
-                        session.mode_state = state;
-                    }
-                }
-            }
             UiEvent::TodosUpdated { session_id, todos } => {
                 if let Some(session) = self.session.as_mut() {
                     if session.id == session_id {

@@ -177,7 +177,6 @@ impl OnezApp {
                         self.question_card(ui);
                         self.compaction_banner(ui);
                         self.goal_banner(ui);
-                        self.run_snapshot_banner(ui);
                         self.composer_card(ui);
                         self.meta_chips(ui);
                     });

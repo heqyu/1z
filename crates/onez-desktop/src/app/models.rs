@@ -459,7 +459,6 @@ impl OnezApp {
                     &PromptOptions {
                         mode,
                         role: role.as_deref(),
-                        checkpoint: self.checkpoint_section(),
                         mcp_servers: &active_mcp,
                         goal,
                         disabled_skills: &disabled_skills,
@@ -471,11 +470,7 @@ impl OnezApp {
                     &self.workspace,
                     mode,
                 );
-                let mcp_tokens = if mode.uses_mcp() {
-                    prompt.mcp + active_mcp.len() as u64 * 320
-                } else {
-                    0
-                };
+                let mcp_tokens = prompt.mcp + active_mcp.len() as u64 * 320;
                 let parts = StaticContextParts {
                     prompt,
                     tool_defs,
@@ -680,7 +675,6 @@ impl OnezApp {
             &PromptOptions {
                 mode,
                 role: role.as_deref(),
-                checkpoint: self.checkpoint_section(),
                 mcp_servers: &active_mcp,
                 goal,
                 disabled_skills: &disabled_skills,

@@ -66,7 +66,6 @@ impl Sessions {
             | Request::SetSessionMode { session_id, .. }
             | Request::RenameSession { session_id, .. }
             | Request::DeleteSession { session_id }
-            | Request::RollbackCheckpoint { session_id }
             | Request::CompactSession { session_id, .. } => session_id.clone(),
             Request::Ping
             | Request::Shutdown
@@ -92,8 +91,7 @@ impl Sessions {
                     Running,
                     Request::StartRun { .. }
                     | Request::CompactSession { .. }
-                    | Request::SetSessionMode { .. }
-                    | Request::RollbackCheckpoint { .. },
+                    | Request::SetSessionMode { .. },
                 ) => {
                     return Err("该会话正在运行中，请先停止任务".into());
                 }
@@ -107,7 +105,6 @@ impl Sessions {
                     Compacting,
                     Request::StartRun { .. }
                     | Request::CompactSession { .. }
-                    | Request::RollbackCheckpoint { .. }
                     | Request::SetSessionMode { .. },
                 ) => {
                     return Err("正在压缩上下文，请稍候".into());
@@ -132,7 +129,6 @@ impl Sessions {
             | UiEvent::RunFailed { session_id, .. }
             | UiEvent::SessionTitleUpdated { session_id, .. }
             | UiEvent::SessionGoalCleared { session_id, .. }
-            | UiEvent::ModeStateChanged { session_id, .. }
             | UiEvent::TodosUpdated { session_id, .. }
             | UiEvent::QuestionRequested { session_id, .. }
             | UiEvent::QuestionResolved { session_id, .. }

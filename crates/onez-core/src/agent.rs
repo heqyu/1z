@@ -17,16 +17,16 @@ pub use context::{
     assemble_system_prompt, assemble_system_prompt_for, assemble_system_prompt_for_session,
     assemble_system_prompt_with, assemble_system_prompt_with_filters,
     assemble_system_prompt_with_goal, build_session_context_for, builtin_tool_schema_tokens,
-    builtin_tool_schema_tokens_for, checkpoint_prompt_section, estimate_static_overhead_tokens,
+    builtin_tool_schema_tokens_for, estimate_static_overhead_tokens,
     estimate_static_overhead_tokens_filtered, estimate_static_overhead_tokens_with,
     system_prompt_tokens, system_prompt_tokens_with, PromptOptions, SystemPromptTokens,
 };
 pub use runner::STREAM_STALL_CONTINUE_PROMPT;
-pub use tools::{active_tool_names, active_tool_names_for, ptc_shell_tool_name};
+pub use tools::{active_tool_names, active_tool_names_for, subagent_shell_tool_name};
 
 use crate::config::{AppConfig, SessionModelConfig};
 use crate::engine::{Agent, AgentEvent, AgentMessage};
-use crate::mode::{ModeState, WorkMode};
+use crate::mode::WorkMode;
 use crate::paths::AppPaths;
 use queue::QueueState;
 use crate::llm::types::ImageContent;
@@ -70,11 +70,6 @@ pub enum UiEvent {
     },
     /// A completed run consumed and cleared the session goal.
     SessionGoalCleared { session_id: String, goal: String },
-    /// The work-mode runtime state of a session changed (for example PTC checkpoint).
-    ModeStateChanged {
-        session_id: String,
-        state: ModeState,
-    },
     /// The session's structured todo list was updated by `todo_write`.
     TodosUpdated {
         session_id: String,
@@ -145,8 +140,6 @@ pub struct RunRequest {
     pub disabled_skills: Vec<String>,
     /// Work mode of the session; fixed for the whole run.
     pub mode: WorkMode,
-    /// Work-mode runtime state persisted with the session.
-    pub mode_state: ModeState,
 }
 
 struct RunHandle {

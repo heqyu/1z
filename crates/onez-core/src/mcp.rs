@@ -2348,7 +2348,6 @@ server.serve_forever()
                 mcp_overrides: overrides,
                 disabled_skills: Vec::new(),
                 mode: Default::default(),
-                mode_state: Default::default(),
             })
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);

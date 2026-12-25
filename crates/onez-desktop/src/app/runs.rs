@@ -151,9 +151,6 @@ impl OnezApp {
         ) {
             Ok(()) => {
                 // Goal changes follow the daemon's mode-state events.
-                if let Some(session) = self.session.as_mut() {
-                    session.mode_state.rolled_back = false;
-                }
                 if let Some(keep) = rewind_to {
                     if let Some(session) = self.session.as_mut() {
                         session.messages.truncate(keep);

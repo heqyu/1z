@@ -96,7 +96,7 @@ try {
 | 运行中 Steer 与停止 | `cargo test --locked -p onez-core --lib -- agent::queue::tests agent::tests::queue` |
 | 检查器变更收集和外部编辑器 | `cargo test --locked -p onez-desktop --lib inspector::` |
 | SQLite、分叉、摘要 | `cargo test --locked -p onez-core --lib -- session::tests compact::tests` |
-| 工作模式、快照 | `cargo test --locked -p onez-core --lib -- mode::tests checkpoint::tests prompt::tests` |
+| 工作模式 | `cargo test --locked -p onez-core --lib -- mode::tests prompt::tests` |
 | 外部进程重启 | `cargo test --locked -p onez-daemon --test restart` |
 | 窗口操作与渲染 | `cargo test --locked -p onez-desktop --tests` |
 | 人工检查各页面 | `cargo run --locked -p onez-desktop --example screenshots -- target/screenshots` |
@@ -109,9 +109,8 @@ try {
 
 这些条目按风险排序，开始前先核实当前实现。完成相应任务后删除或更新条目。
 
-1. **PTC 回退确认与实际变更一致**。从桌面 `app/modes.rs` 的 `OnezApp::begin_rollback_run`、`confirm_rollback_run`、`Request::RollbackCheckpoint` 和 `checkpoint::rollback` 跟踪。用临时工作区测试弹窗打开后再编辑同一个文件或新建文件。验收时，预览失效应重新确认，不能覆盖未展示的变化。还需覆盖同工作区另一个会话正在写文件的情况。
-2. **工具执行权限**。检查内核 `agent/tools.rs` 中的 `build_tools` 和 `mcp.rs` 中执行边界。设计时明确桌面和 CLI 如何处理待确认动作。验收包括拒绝后无文件副作用、断线重连和取消等待。
-3. **跨版本与异常恢复**。从 `SessionStore::recover_interrupted`、数据库初始化和 `tests/restart.rs` 开始。用旧库样本、截断工具调用和未完成的 steer 验证恢复。避免崩溃后重复执行有副作用的工具。
+1. **工具执行权限**。检查内核 `agent/tools.rs` 中的 `build_tools` 和 `mcp.rs` 中执行边界。设计时明确桌面和 CLI 如何处理待确认动作。验收包括拒绝后无文件副作用、断线重连和取消等待。
+2. **跨版本与异常恢复**。从 `SessionStore::recover_interrupted`、数据库初始化和 `tests/restart.rs` 开始。用旧库样本、截断工具调用和未完成的 steer 验证恢复。避免崩溃后重复执行有副作用的工具。
 
 ## 跨会话交接
 

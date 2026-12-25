@@ -185,7 +185,7 @@ fn subagent_explore_reads_a_file_and_reports_usage_and_details() {
 #[test]
 fn subagent_tools_are_read_only_and_cannot_recurse() {
     let (paths, workspace) = temp_workspace("subagent-readonly");
-    let shell_tool = crate::agent::ptc_shell_tool_name().to_string();
+    let shell_tool = crate::agent::subagent_shell_tool_name().to_string();
     let seen_tools = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
     let blocked = Arc::new(AtomicBool::new(false));
     let step1 = {

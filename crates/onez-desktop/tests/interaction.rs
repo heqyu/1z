@@ -351,7 +351,7 @@ fn mode_selector_locks_once_conversation_has_messages() {
     assert_eq!(harness.app.current_mode(), WorkMode::Collab);
     harness.click(Role::Button, "人机协作");
     harness.frame();
-    assert!(harness.find(Role::MenuItemCheckBox, "PTC").is_some());
+    assert!(harness.find(Role::MenuItemCheckBox, "空白").is_some());
     let blank = harness
         .find(Role::MenuItemCheckBox, "空白")
         .expect("blank mode menu item");

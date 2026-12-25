@@ -330,40 +330,6 @@ impl OnezApp {
         });
     }
 
-    /// Rollback entry of a conversation whose last run saved a workspace snapshot.
-    pub(super) fn run_snapshot_banner(&mut self, ui: &mut Ui) {
-        if !self.can_rollback_run() {
-            return;
-        }
-        ui.key("1z-run-snapshot-banner", |ui| {
-            ui.row()
-                .w_fill()
-                .px(12)
-                .pt(4)
-                .pb(8)
-                .gap(6)
-                .items_center()
-                .children(|ui| {
-                    ui.icon(IconName::History).size(13);
-                    ui.text("本次运行开始前的工作区已保存为快照")
-                        .text_sm()
-                        .muted()
-                        .w_fill()
-                        .truncate();
-                    if ui
-                        .button("回退本次运行")
-                        .icon(IconName::Undo)
-                        .outline()
-                        .small()
-                        .tooltip("把工作区还原到本次运行开始前的状态")
-                        .clicked()
-                    {
-                        self.begin_rollback_run();
-                    }
-                });
-        });
-    }
-
     fn mode_menu(&mut self, ui: &mut Ui, trigger: &Response) {
         let current = self.current_mode();
         let mut chosen: Option<WorkMode> = None;

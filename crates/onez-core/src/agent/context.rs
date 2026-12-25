@@ -6,8 +6,7 @@ use crate::memory::{load_context_files, load_memory};
 use crate::mode::WorkMode;
 use crate::paths::AppPaths;
 use crate::prompt::{
-    build_system_prompt_with_template, load_mode_template, CheckpointSection, ModePrompt,
-    PromptParts,
+    build_system_prompt_with_template, load_mode_template, ModePrompt, PromptParts,
 };
 use crate::skills::load_skills;
 use crate::util;
@@ -98,40 +97,11 @@ pub struct PromptOptions<'a> {
     pub mode: WorkMode,
     /// The user's role (see [`crate::mode::resolve_role`]); `None` renders the fallback text.
     pub role: Option<&'a str>,
-    /// Snapshot paragraph of modes that take a workspace checkpoint.
-    pub checkpoint: CheckpointSection,
     /// MCP servers active for the session; ignored by modes that do not connect MCP.
     pub mcp_servers: &'a [String],
     pub goal: Option<&'a str>,
     pub disabled_skills: &'a [String],
     pub session_id: &'a str,
-}
-
-/// The checkpoint paragraph for a prompt in `mode`: the snapshot's review commands when
-/// `checkpoint` names one, `missing` when the mode takes checkpoints but none exists, and
-/// nothing for modes without checkpoints.
-pub fn checkpoint_prompt_section(
-    paths: &AppPaths,
-    workspace: &std::path::Path,
-    mode: WorkMode,
-    checkpoint: Option<&str>,
-    missing: CheckpointSection,
-) -> CheckpointSection {
-    if !mode.takes_checkpoint() {
-        return CheckpointSection::None;
-    }
-    match checkpoint {
-        Some(commit) => {
-            let (stat_command, diff_command) =
-                crate::checkpoint::review_commands(paths, workspace, commit);
-            CheckpointSection::Snapshot {
-                commit: commit.to_string(),
-                stat_command,
-                diff_command,
-            }
-        }
-        None => missing,
-    }
 }
 
 /// Renders the session's context message (`## Session context`): workspace, platform, scratch
@@ -148,7 +118,6 @@ pub fn build_session_context_for(
     let skills = load_skills(&paths.skill_roots(workspace)).skills;
     let memory = load_memory(paths, workspace);
     let context_files = load_context_files(paths, workspace);
-    let user_memory_dir = paths.user_memory_dir();
     let started = util::timestamp_date(util::now_ms());
     crate::prompt::build_session_context(&crate::prompt::SessionContextParts {
         workspace,
@@ -158,7 +127,6 @@ pub fn build_session_context_for(
         skills: &skills,
         memory: &memory,
         context_files: &context_files,
-        user_memory_dir: Some(&user_memory_dir),
         mcp_servers: &[],
         mode,
         fresh,
@@ -166,9 +134,8 @@ pub fn build_session_context_for(
 }
 
 /// Assembles the static system prompt exactly as a run in `options.mode` would: the mode's
-/// template with fixed content (role, user-level instructions, checkpoint commands). Sessions
-/// and their project state live in the session context message instead. Blank mode yields an
-/// empty prompt.
+/// template with fixed content (role, user-level instructions). Sessions and their project
+/// state live in the session context message instead. Blank mode yields an empty prompt.
 pub fn assemble_system_prompt_with(
     paths: &AppPaths,
     workspace: &std::path::Path,
@@ -190,8 +157,6 @@ pub fn assemble_system_prompt_with(
             mode: ModePrompt {
                 mode,
                 role: options.role,
-                checkpoint: options.checkpoint.clone(),
-                user_memory_dir: None,
             },
         },
         &template,
@@ -338,7 +303,7 @@ pub fn estimate_static_overhead_tokens_with(
     ));
     // Remote MCP tool schemas are only known after connecting; allow a modest estimate per
     // active server until the next provider response anchors the exact usage.
-    if options.mode.uses_mcp() {
+    if !options.mcp_servers.is_empty() {
         tokens = tokens.saturating_add(options.mcp_servers.len() as u64 * 320);
     }
     tokens.saturating_add(16)

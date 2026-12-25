@@ -1,9 +1,7 @@
 //! Session actions, deletions and process restart confirmations.
 
 use crate::app::OnezApp;
-use crate::widgets;
 use cpui::Ui;
-use onez_core::checkpoint::CheckpointChange;
 use onez_core::paths::display_path;
 
 impl OnezApp {
@@ -81,101 +79,6 @@ impl OnezApp {
             .confirmed();
         if confirmed {
             self.confirm_pending_rewind();
-        }
-    }
-
-    pub(super) fn rollback_dialog(&mut self, ui: &mut Ui) {
-        const MAX_ROWS: usize = 12;
-        let Some(pending) = self.pending_rollback.clone() else {
-            return;
-        };
-        let key = "rollback_run";
-        if ui.dialog_dismissed(key) {
-            self.cancel_rollback_run();
-            return;
-        }
-        if !ui.is_dialog_open(key) {
-            ui.open_dialog(key);
-        }
-        let t = ui.theme();
-        let mut confirm = false;
-        let mut cancel = false;
-        let has_changes = pending.files.as_ref().is_ok_and(|files| !files.is_empty());
-        let _ = ui.dialog(key).title("回退本次运行？").children(|ui| {
-            ui.column().w(480).gap(12).children(|ui| {
-                match &pending.files {
-                    Err(err) => {
-                        ui.text(format!("无法读取运行前的快照：{err}"))
-                            .text_sm()
-                            .text_color(t.danger)
-                            .w_fill();
-                    }
-                    Ok(files) if files.is_empty() => {
-                        ui.text("工作区与运行前的快照一致，没有需要回退的改动。")
-                            .text_sm()
-                            .muted()
-                            .w_fill();
-                    }
-                    Ok(files) => {
-                        let removed = files
-                            .iter()
-                            .filter(|file| file.change == CheckpointChange::Added)
-                            .count();
-                        let restored = files.len() - removed;
-                        let mut actions = Vec::new();
-                        if restored > 0 {
-                            actions.push(format!("还原 {restored} 个文件"));
-                        }
-                        if removed > 0 {
-                            actions.push(format!("删除 {removed} 个运行期间新建的文件"));
-                        }
-                        ui.text(format!(
-                            "工作区会回到本次运行开始前的状态：{}。这段时间里你自己对这些文件的改动也会一并还原。",
-                            actions.join("，")
-                        ))
-                        .text_sm()
-                        .w_fill();
-                        ui.column().w_fill().gap(4).children(|ui| {
-                            for file in files.iter().take(MAX_ROWS) {
-                                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                    match file.change {
-                                        CheckpointChange::Added => {
-                                            widgets::tag(ui, "删除", t.danger)
-                                        }
-                                        CheckpointChange::Modified => {
-                                            widgets::tag(ui, "还原", t.accent)
-                                        }
-                                        CheckpointChange::Deleted => {
-                                            widgets::tag(ui, "恢复", t.success)
-                                        }
-                                    }
-                                    ui.text(&file.path).text_sm().w_fill().truncate();
-                                });
-                            }
-                            if files.len() > MAX_ROWS {
-                                ui.text(format!("以及另外 {} 个文件", files.len() - MAX_ROWS))
-                                    .text_size(11.5)
-                                    .muted();
-                            }
-                        });
-                    }
-                }
-                ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                    if ui.button("取消").outline().clicked() {
-                        cancel = true;
-                    }
-                    if has_changes && ui.button("回退").danger().clicked() {
-                        confirm = true;
-                    }
-                });
-            });
-        });
-        if cancel {
-            self.cancel_rollback_run();
-            ui.close_dialog(key);
-        } else if confirm {
-            self.confirm_rollback_run();
-            ui.close_dialog(key);
         }
     }
 

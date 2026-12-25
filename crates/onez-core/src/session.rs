@@ -15,7 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::config::SessionModelConfig;
-use crate::mode::{ModeState, WorkMode};
+use crate::mode::WorkMode;
 use crate::paths::AppPaths;
 use crate::todo::TodoItem;
 use crate::util::{new_id, now_ms, title_from_prompt, truncate_chars};
@@ -68,12 +68,9 @@ pub struct Session {
     /// dots in the sidebar and grouped under the tag tab.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// Work mode: which prompt template, tool set and checkpoint policy the session runs with.
+    /// Work mode: which prompt template and tool set the session runs with.
     #[serde(default)]
     pub mode: WorkMode,
-    /// Runtime state of the work mode (workspace checkpoint / rollback flag).
-    #[serde(default, skip_serializing_if = "ModeState::is_empty")]
-    pub mode_state: ModeState,
     /// Structured task list managed by the `todo_write` tool.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<TodoItem>,
@@ -246,7 +243,6 @@ impl Session {
             goal: None,
             tags: Vec::new(),
             mode: WorkMode::default(),
-            mode_state: ModeState::default(),
             todos: Vec::new(),
             trace: SessionTrace::default(),
         }
@@ -386,8 +382,8 @@ pub fn user_message_text(message: &UserMessage) -> String {
     }
 }
 
-/// User-facing text of a user message: the `<user_query>` wrapper (and any leading checkpoint
-/// or goal paragraphs) is stripped so the UI, titles and traces show what the user actually typed.
+/// User-facing text of a user message: the `<user_query>` wrapper (and any leading goal
+/// paragraph) is stripped so the UI, titles and traces show what the user actually typed.
 /// Helpers written for user queries can use this instead of [`user_message_text`].
 pub fn user_message_display_text(message: &UserMessage) -> String {
     let raw = user_message_text(message);
@@ -709,7 +705,6 @@ fn fork_meta(source: &Session) -> Session {
         goal: source.goal.clone(),
         tags: Vec::new(),
         mode: source.mode,
-        mode_state: ModeState::default(),
         todos: Vec::new(),
         trace: SessionTrace::default(),
     }
@@ -934,7 +929,6 @@ fn open_connection(path: &Path) -> Connection {
              model_config TEXT NOT NULL DEFAULT '{}',
              tags TEXT NOT NULL DEFAULT '[]',
              mode TEXT NOT NULL DEFAULT 'collab',
-             mode_state TEXT NOT NULL DEFAULT '{}',
              todos TEXT NOT NULL DEFAULT '[]',
              trace TEXT NOT NULL DEFAULT '{}',
              message_count INTEGER NOT NULL DEFAULT 0
@@ -997,10 +991,6 @@ fn open_connection(path: &Path) -> Connection {
             "ALTER TABLE sessions ADD COLUMN mode TEXT NOT NULL DEFAULT 'collab'",
             [],
         );
-        let _ = conn.execute(
-            "ALTER TABLE sessions ADD COLUMN mode_state TEXT NOT NULL DEFAULT '{}'",
-            [],
-        );
     }
     let has_todos = conn
         .prepare("PRAGMA table_info(sessions)")
@@ -1039,7 +1029,7 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         .prepare(
             "SELECT id, title, workspace, created_at, updated_at, model, parent_id,
                     mcp_overrides, disabled_skills, goal, trace, model_config, tags,
-                    mode, mode_state, todos
+                    mode, todos
              FROM sessions WHERE id = ?1",
         )
         .map_err(db_err)?;
@@ -1061,7 +1051,6 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
                 row.get::<_, String>(12)?,
                 row.get::<_, String>(13)?,
                 row.get::<_, String>(14)?,
-                row.get::<_, String>(15)?,
             ))
         })
         .optional()
@@ -1081,7 +1070,6 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         model_config,
         tags,
         mode,
-        mode_state,
         todos,
     )) = row
     else {
@@ -1103,7 +1091,6 @@ fn read_session_row(conn: &Connection, id: &str) -> Result<Option<Session>, Stri
         goal,
         tags: serde_json::from_str(&tags).unwrap_or_default(),
         mode: WorkMode::parse(&mode).unwrap_or_default(),
-        mode_state: serde_json::from_str(&mode_state).unwrap_or_default(),
         todos: serde_json::from_str(&todos).unwrap_or_default(),
         trace: serde_json::from_str(&trace).unwrap_or_default(),
     }))
@@ -1124,15 +1111,13 @@ fn write_session_row(
         .map_err(|err| format!("无法序列化会话模型配置：{err}"))?;
     let tags = serde_json::to_string(&session.tags)
         .map_err(|err| format!("无法序列化会话标签：{err}"))?;
-    let mode_state = serde_json::to_string(&session.mode_state)
-        .map_err(|err| format!("无法序列化会话模式状态：{err}"))?;
     let todos = serde_json::to_string(&session.todos)
         .map_err(|err| format!("无法序列化会话任务清单：{err}"))?;
     tx.execute(
         "INSERT INTO sessions (id, title, workspace, created_at, updated_at, model, parent_id,
                                mcp_overrides, disabled_skills, goal, trace, model_config,
-                               tags, message_count, mode, mode_state, todos)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                               tags, message_count, mode, todos)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT(id) DO UPDATE SET
              title = excluded.title,
              workspace = excluded.workspace,
@@ -1148,7 +1133,6 @@ fn write_session_row(
              tags = excluded.tags,
              message_count = excluded.message_count,
              mode = excluded.mode,
-             mode_state = excluded.mode_state,
              todos = excluded.todos",
         params![
             session.id,
@@ -1166,7 +1150,6 @@ fn write_session_row(
             tags,
             message_count as i64,
             session.mode.id(),
-            mode_state,
             todos,
         ],
     )
@@ -2394,7 +2377,6 @@ mod tests {
                     model_config TEXT NOT NULL DEFAULT '{}',
                     tags TEXT NOT NULL DEFAULT '[]',
                     mode TEXT NOT NULL DEFAULT 'collab',
-                    mode_state TEXT NOT NULL DEFAULT '{}',
                     trace TEXT NOT NULL DEFAULT '{}',
                     message_count INTEGER NOT NULL DEFAULT 0
                 );

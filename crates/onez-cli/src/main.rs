@@ -25,7 +25,6 @@ fn usage() {
          1z-cli ping\n\n\
          MODES (--mode / -m，省略时沿用会话自身的模式，新会话为 collab):\n  \
          collab          人机协作：{}\n  \
-         ptc             PTC：{}\n  \
          blank           空白：{}\n\n\
          CHAT COMMANDS:\n  \
          /new            开始一个新会话\n  \
@@ -34,14 +33,13 @@ fn usage() {
          /exit           退出（/quit 同义）\n  \
          /help           显示帮助",
         WorkMode::Collab.description(),
-        WorkMode::Ptc.description(),
         WorkMode::Blank.description(),
     );
 }
 
 fn parse_mode(value: &str) -> Result<WorkMode, String> {
     WorkMode::parse(value)
-        .ok_or_else(|| format!("未知工作模式：{value}（可选 collab / ptc / blank）"))
+        .ok_or_else(|| format!("未知工作模式：{value}（可选 collab / blank）"))
 }
 
 fn assistant_text(content: &[Content]) -> String {
@@ -463,7 +461,7 @@ fn cmd_chat(client: &DaemonClient, args: &[String]) -> Result<(), String> {
             "/exit" | "/quit" | ":q" => break,
             "/help" => {
                 println!(
-                    "/new  开始新会话\n/id   显示当前会话 id、工作区与工作模式\n/mode [collab|ptc|blank] 查看或选择工作模式\n/exit 退出"
+                    "/new  开始新会话\n/id   显示当前会话 id、工作区与工作模式\n/mode [collab|blank] 查看或选择工作模式\n/exit 退出"
                 );
                 continue;
             }
