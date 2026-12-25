@@ -206,9 +206,13 @@ async fn run_anthropic_stream(
     run_mapper(&mut sse, prod, &mut state, cost_fn).await;
 }
 
+/// 解析 Messages 端点：`base_url` 已含 `/v1/messages` 时原样复用，
+/// 以 `/v1` 结尾时只补 `/messages`，否则补全 `/v1/messages`。
 fn anthropic_messages_url(base_url: &str) -> String {
     let base = base_url.trim_end_matches('/');
-    if base.ends_with("/v1") {
+    if base.ends_with("/v1/messages") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
         format!("{base}/messages")
     } else {
         format!("{base}/v1/messages")
@@ -367,6 +371,14 @@ mod tests {
         assert_eq!(
             anthropic_messages_url("https://api.anthropic.com/v1/"),
             "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            anthropic_messages_url("https://copilot.tencent.com/v1/messages"),
+            "https://copilot.tencent.com/v1/messages"
+        );
+        assert_eq!(
+            anthropic_messages_url("https://copilot.tencent.com/v1/messages/"),
+            "https://copilot.tencent.com/v1/messages"
         );
     }
 

@@ -22,6 +22,10 @@ use crate::llm::providers::anthropic::cache_control::{
 /// 思考预算与回答共享输出上限时，为回答保留的 token 数。
 pub const MIN_ANSWER_TOKENS: u64 = 1024;
 
+/// 模型未配置输出上限（`Model::max_tokens == 0`）时的默认值。
+/// Anthropic 要求 `max_tokens` 必填，不能发送 `0`。
+pub const DEFAULT_MAX_TOKENS: u64 = 8192;
+
 /// 模型不支持立即推送工具参数时携带的 beta 头。
 pub(crate) const FINE_GRAINED_TOOL_STREAMING_BETA: &str = "fine-grained-tool-streaming-2025-05-14";
 
@@ -771,6 +775,15 @@ pub fn thinking_budget_for_level(
     .unwrap_or(0)
 }
 
+/// 模型的输出上限；未配置时取默认值，避免把必填字段发成 0。
+fn model_max_tokens(model: &Model) -> u64 {
+    if model.max_tokens > 0 {
+        model.max_tokens
+    } else {
+        DEFAULT_MAX_TOKENS
+    }
+}
+
 /// 在输出上限内放入思考预算，返回生效的 `max_tokens` 与 `budget_tokens`。
 pub fn adjust_max_tokens_for_thinking(
     base_max_tokens: Option<u64>,
@@ -778,7 +791,7 @@ pub fn adjust_max_tokens_for_thinking(
     reasoning_level: ThinkingLevel,
     custom_budgets: Option<&crate::llm::types::ThinkingBudgets>,
 ) -> (u64, u64) {
-    let model_max_tokens = model.max_tokens;
+    let model_max_tokens = model_max_tokens(model);
     let thinking_budget = thinking_budget_for_level(reasoning_level, custom_budgets);
     let max_tokens = match base_max_tokens {
         None => model_max_tokens,
@@ -953,7 +966,10 @@ pub fn build_params(model: &Model, ctx: &Context, opts: &SimpleStreamOptions) ->
     let transformed = transform_messages(&ctx.messages, model);
     let messages = convert_messages(&transformed, cache_ref, compat.empty_signature());
 
-    let base_max_tokens = opts.max_tokens.unwrap_or(model.max_tokens);
+    let base_max_tokens = opts
+        .max_tokens
+        .filter(|value| *value > 0)
+        .unwrap_or_else(|| model_max_tokens(model));
     let context_tokens = (model.context_window != 0)
         .then(|| estimate_context_tokens(&ctx.messages, ctx.system_prompt.as_deref()));
     let mut max_tokens =
@@ -1106,6 +1122,40 @@ mod tests {
             messages: vec![Message::User(UserMessage::new("hi", 0))],
             tools: Vec::new(),
         }
+    }
+
+    #[test]
+    fn missing_model_max_tokens_falls_back_to_default() {
+        let mut model = model_with_compat(AnthropicMessagesCompat::default());
+        model.max_tokens = 0;
+        let built = build_params(&model, &user_ctx(&model), &SimpleStreamOptions::default());
+        assert_eq!(built.request.max_tokens, DEFAULT_MAX_TOKENS);
+        assert!(built.request.max_tokens > 0);
+
+        let mut thinking = model.clone();
+        thinking.reasoning = true;
+        let opts = SimpleStreamOptions {
+            reasoning: Some(ThinkingLevel::High),
+            ..Default::default()
+        };
+        let built = build_params(&thinking, &user_ctx(&thinking), &opts);
+        assert_eq!(built.request.max_tokens, DEFAULT_MAX_TOKENS);
+        assert!(matches!(
+            built.request.thinking,
+            Some(AnthropicThinking::Enabled { budget_tokens, .. }) if budget_tokens > 0
+        ));
+    }
+
+    #[test]
+    fn explicit_max_tokens_zero_is_ignored() {
+        let mut model = model_with_compat(AnthropicMessagesCompat::default());
+        model.max_tokens = 4096;
+        let opts = SimpleStreamOptions {
+            max_tokens: Some(0),
+            ..Default::default()
+        };
+        let built = build_params(&model, &user_ctx(&model), &opts);
+        assert_eq!(built.request.max_tokens, 4096);
     }
 
     #[test]
