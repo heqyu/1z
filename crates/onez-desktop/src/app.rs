@@ -680,7 +680,6 @@ pub fn tool_label(name: &str) -> &'static str {
         "edit" => "编辑文件",
         "bash" | "fastsh" => "终端",
         "powershell" => "PowerShell",
-        "web_search" => "联网搜索",
         "todo_write" => "任务清单",
         "AskUserQuestion" => "向你提问",
         "subagent" => "子智能体",
@@ -721,7 +720,6 @@ pub fn tool_icon(name: &str) -> IconName {
         "write" => IconName::FilePlus,
         "edit" => IconName::Edit,
         "bash" | "powershell" | "fastsh" => IconName::Terminal,
-        "web_search" => IconName::Globe,
         "todo_write" => IconName::SquareCheck,
         "AskUserQuestion" => IconName::MessageCircle,
         "subagent" => IconName::ListTree,
@@ -793,11 +791,6 @@ pub fn tool_summary(name: &str, args: &serde_json::Value) -> String {
     let text = match name {
         "bash" | "powershell" | "fastsh" => args
             .get("command")
-            .and_then(|value| value.as_str())
-            .unwrap_or("")
-            .to_string(),
-        "web_search" => args
-            .get("query")
             .and_then(|value| value.as_str())
             .unwrap_or("")
             .to_string(),

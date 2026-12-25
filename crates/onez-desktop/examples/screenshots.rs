@@ -604,7 +604,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     run.streaming = Some(streaming);
     app.runs.insert(active.id.clone(), run);
-    render(&mut app, &out_dir, "05_running_queue_light.png", true)?;
+    render(&mut app, &out_dir, "05_running_steer_light.png", true)?;
     app.runs.clear();
     app.input.clear();
     // Restore the persisted session (drop the temporary user message and run state).

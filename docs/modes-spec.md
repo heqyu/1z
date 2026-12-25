@@ -67,12 +67,12 @@ PTC 没有记忆工具，记忆以磁盘上的 Markdown 文件呈现：段落说
 
 ### 3.1 运行期组装
 
-`agent::build_tools(paths, workspace, notify, session_id, mode, subagent_runtime)` 按模式返回工具：
+`agent::build_tools(paths, workspace, notify, session_id, mode, subagent_runtime, questions)` 按模式返回工具：
 
 - `ptc`：只返回一个 shell 工具。Windows 上优先 `fastsh`（已安装时），否则 Git Bash 的 `bash`，都没有时为 `powershell`；非 Windows 为 `bash`。名称由 `ptc_shell_tool_name` 给出，与提示词、token 预估共用。
 - `collab`：`read`、`write`、`edit`、shell、`todo_write`、`AskUserQuestion`、四个记忆工具、`subagent`；再连接已启用的 MCP 工具。`subagent_runtime` 为 `Some` 时使用真实运行时，`None` 时返回仅含相同 schema 的 `schema_only` 实例供 token 估算。
 - `blank`：与 `collab` 相同但**不注册** `subagent`（仍连接已启用的 MCP 工具）。
-- PTC 不连接任何 MCP 服务，`DisabledMcps` 等会话设置不生效。
+- PTC 不连接任何 MCP 服务，会话级 MCP 开关不影响它。
 - `active_tool_names_for(mode)` 给出当前模式实际的工具名列表，用于提示词预览与 token 估算。
 
 ### 3.2 结构化提问 `AskUserQuestion`
@@ -208,7 +208,7 @@ PTC 的改动全部经由 shell，没有逐次 `write` / `edit` 快照。PTC 会
 
 ## 7. daemon 协议与 CLI
 
-### 7.1 协议（`PROTOCOL_VERSION = 3`）
+### 7.1 协议
 
 - `StartRun.mode: Option<WorkMode>`：`Some` 时先应用模式（`apply_session_mode`），`None` 沿用会话自身模式。应用模式执行 5.2 的校验。
 - `SetSessionMode { session_id, workspace, mode }` 在运行、压缩期间或会话已有消息且模式变化时拒绝切换，成功后返回 `SessionUpdated`。
