@@ -11,10 +11,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rpi_agent::events::AgentEvent;
-use rpi_agent::message::AgentMessage;
-use rpi_agent::types::{AgentToolResult, TextContentOrImage};
-use rpi_ai::types::{AssistantMessage, AssistantMessageEvent, ImageContent};
+use crate::engine::{AgentEvent, AgentMessage, AgentToolResult, TextContentOrImage};
+use rpi_ai::types::{AssistantMessage, ImageContent};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::UiEvent;
@@ -310,13 +308,13 @@ impl WireAgentEvent {
                 delay_ms: *delay_ms,
                 error: error.clone(),
             }),
-            AgentEvent::MessageStart { message, .. } => Some(WireAgentEvent::MessageStart {
+            AgentEvent::MessageStart { message } => Some(WireAgentEvent::MessageStart {
                 message: message.clone(),
             }),
-            AgentEvent::MessageUpdate { message, .. } => Some(WireAgentEvent::MessageUpdate {
+            AgentEvent::MessageUpdate { message } => Some(WireAgentEvent::MessageUpdate {
                 message: (**message).clone(),
             }),
-            AgentEvent::MessageEnd { message, .. } => Some(WireAgentEvent::MessageEnd {
+            AgentEvent::MessageEnd { message } => Some(WireAgentEvent::MessageEnd {
                 message: message.clone(),
             }),
             AgentEvent::ToolExecutionStart {
@@ -369,22 +367,11 @@ impl WireAgentEvent {
                 delay_ms,
                 error,
             },
-            WireAgentEvent::MessageStart { message } => AgentEvent::MessageStart {
-                message,
-                message_id: None,
+            WireAgentEvent::MessageStart { message } => AgentEvent::MessageStart { message },
+            WireAgentEvent::MessageUpdate { message } => AgentEvent::MessageUpdate {
+                message: Arc::new(message),
             },
-            WireAgentEvent::MessageUpdate { message } => {
-                let partial = Arc::new(message.clone());
-                AgentEvent::MessageUpdate {
-                    message_id: None,
-                    message: partial.clone(),
-                    assistant_message_event: Box::new(AssistantMessageEvent::Start { partial }),
-                }
-            }
-            WireAgentEvent::MessageEnd { message } => AgentEvent::MessageEnd {
-                message,
-                message_id: None,
-            },
+            WireAgentEvent::MessageEnd { message } => AgentEvent::MessageEnd { message },
             WireAgentEvent::ToolExecutionStart {
                 tool_call_id,
                 tool_name,
@@ -740,10 +727,7 @@ mod tests {
         ));
         let event = UiEvent::Agent {
             session_id: "s1".into(),
-            event: AgentEvent::MessageEnd {
-                message,
-                message_id: Some("m1".into()),
-            },
+            event: AgentEvent::MessageEnd { message },
         };
         let wire = UiEventWire::from_ui(&event).expect("ui event serializes");
         let json = serde_json::to_string(&wire).unwrap();
@@ -751,7 +735,7 @@ mod tests {
         match decoded.into_ui() {
             UiEvent::Agent {
                 session_id,
-                event: AgentEvent::MessageEnd { message, .. },
+                event: AgentEvent::MessageEnd { message },
             } => {
                 assert_eq!(session_id, "s1");
                 match message {
@@ -770,16 +754,7 @@ mod tests {
         let wire = UiEventWire::from_ui(&UiEvent::Agent {
             session_id: "s2".into(),
             event: AgentEvent::MessageUpdate {
-                message_id: None,
                 message: Arc::new(assistant),
-                assistant_message_event: Box::new(AssistantMessageEvent::Start {
-                    partial: Arc::new(AssistantMessage::empty(
-                        Api::OpenaiCompletions,
-                        "p",
-                        "m",
-                        0,
-                    )),
-                }),
             },
         })
         .unwrap();
@@ -787,7 +762,7 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&wire).unwrap()).unwrap();
         match decoded.into_ui() {
             UiEvent::Agent {
-                event: AgentEvent::MessageUpdate { message, .. },
+                event: AgentEvent::MessageUpdate { message },
                 ..
             } => assert_eq!(message.content.len(), 1),
             _ => panic!("expected message update"),

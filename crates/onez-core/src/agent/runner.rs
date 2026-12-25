@@ -9,8 +9,7 @@ use super::{
 use crate::mode::ModeState;
 use crate::paths::AppPaths;
 use crate::prompt::{checkpoint_section, goal_section, CheckpointSection};
-use rpi_agent::message::AgentMessage;
-use rpi_agent::AgentBuilder;
+use crate::engine::{AgentBuilder, AgentError, AgentMessage};
 use rpi_ai::types::{StopReason, UserMessage};
 use std::sync::Arc;
 
@@ -395,7 +394,7 @@ pub(super) async fn run_loop(
         let provider = resolved.provider.clone();
         let trace_session_id = session_id.clone();
         let trace_request_id = turn_request_id.clone();
-        let stream_fn = rpi_agent::async_stream_fn(move |model, ctx, opts| {
+        let stream_fn = crate::engine::async_stream_fn(move |model, ctx, opts| {
             let provider = provider.clone();
             let mut opts = opts.clone();
             opts.max_retries = opts.max_retries.or(Some(PROVIDER_MAX_RETRIES));
@@ -532,13 +531,13 @@ pub(super) async fn run_loop(
                 _ => None,
             });
         let aborted = match &prompt_result {
-            Err(rpi_agent::AgentError::Abort) => true,
+            Err(AgentError::Abort) => true,
             _ => messages.last().is_some_and(|message| {
                 matches!(message, AgentMessage::Assistant(assistant) if assistant.stop_reason == StopReason::Aborted)
             }),
         };
         let mut turn_error: Option<String> = match &prompt_result {
-            Err(rpi_agent::AgentError::Abort) => None,
+            Err(AgentError::Abort) => None,
             Err(err) => Some(format!("智能体运行出错：{err}")),
             Ok(()) => last_assistant.and_then(|assistant| {
                 if assistant.stop_reason == StopReason::Error {

@@ -4,9 +4,8 @@ use super::Hub;
 use crate::agent::UiEvent;
 use crate::daemon::lifecycle::Sessions;
 use crate::daemon::protocol::{tool_output_text, ToolSnapshot, ToolStatusWire, UiEventWire};
+use crate::engine::{AgentEvent, AgentMessage};
 use crate::session::{Session, SessionStore, TraceEvent, TurnTrace};
-use rpi_agent::events::AgentEvent;
-use rpi_agent::message::AgentMessage;
 use rpi_ai::types::Content;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -320,7 +319,6 @@ fn coordinate(
                 AgentEvent::RetryScheduled { .. } => {}
                 AgentEvent::MessageStart {
                     message: AgentMessage::Assistant(_),
-                    ..
                 } => {
                     if live.request_started_ms.is_none() {
                         live.begin_request(now);
@@ -337,7 +335,7 @@ fn coordinate(
                         live.pending_first_token_ms = Some(now.saturating_sub(start));
                     }
                 }
-                AgentEvent::MessageEnd { message, .. } => match message {
+                AgentEvent::MessageEnd { message } => match message {
                     AgentMessage::Assistant(assistant) => {
                         let model_elapsed = live
                             .request_started_ms
@@ -509,14 +507,13 @@ fn coordinate(
                     }
                     AgentEvent::MessageStart {
                         message: AgentMessage::Assistant(assistant),
-                        ..
                     } => {
                         run.streaming = Some((**assistant).clone());
                     }
-                    AgentEvent::MessageUpdate { message, .. } => {
+                    AgentEvent::MessageUpdate { message } => {
                         run.streaming = Some((**message).clone());
                     }
-                    AgentEvent::MessageEnd { message, .. } => {
+                    AgentEvent::MessageEnd { message } => {
                         match message {
                             AgentMessage::Assistant(_) => {
                                 run.streaming = None;

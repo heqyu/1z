@@ -18,6 +18,8 @@
 | 多客户端、会话落盘、重连 | 内核 `daemon/{protocol,client,lifecycle}.rs`、`daemon/server/{transport,requests,coordinator}.rs` 和 `session.rs` |
 | 模式、提示词、工具 | 内核 `mode.rs`、`prompt.rs`、`agent/{context,tools}.rs`、`tools.rs`、`ask_user.rs`、`mcp.rs` 与仓库根目录 `prompts/modes/` |
 | 模型、预算与摘要 | 内核 `config.rs`、`compact.rs`、`request_trace.rs`，桌面 `app/models.rs` |
+| 模型目录、凭证与解析 | 内核 `provider.rs` 与 `provider/` |
+| 智能体执行引擎 | 内核 `engine.rs` 与 `engine/` |
 | 桌面状态、发送与事件 | `app.rs` 的 `OnezApp`，再查 `app/{state,sessions,runs,events,modes,commands}.rs` |
 | 界面与设置 | 桌面 `app/shell.rs`、`sidebar.rs`、`chat/`、`inspector/`、`views/` |
 | 命令行与后台进程入口 | `crates/onez-cli/src/main.rs`、`crates/onez-daemon/src/main.rs` |

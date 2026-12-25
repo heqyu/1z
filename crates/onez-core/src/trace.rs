@@ -1,7 +1,7 @@
 //! Conversation trace statistics: combines persisted transcript data with live timing metrics
 //! recorded by the daemon into one summary for the UI.
 
-use rpi_agent::message::AgentMessage;
+use crate::engine::AgentMessage;
 use rpi_ai::types::Content;
 
 use crate::session::{Session, SessionTrace, TraceEvent};

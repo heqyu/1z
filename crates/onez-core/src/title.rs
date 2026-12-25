@@ -52,7 +52,7 @@ pub fn is_untitled(title: &str) -> bool {
 /// Title derived from the first user message when an automatic title is not available yet.
 pub fn fallback_title_from_session(session: &crate::session::Session) -> Option<String> {
     let first = session.messages.iter().find_map(|message| match message {
-        rpi_agent::message::AgentMessage::User(user) => Some(user),
+        crate::engine::AgentMessage::User(user) => Some(user),
         _ => None,
     })?;
     let text = crate::skills::display_user_text(&crate::session::user_message_display_text(first));
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn should_apply_auto_title_only_replaces_placeholder_or_fallback() {
         let mut session = crate::Session::new(std::path::Path::new("/ws"));
-        session.messages = vec![rpi_agent::message::AgentMessage::User(
+        session.messages = vec![crate::engine::AgentMessage::User(
             rpi_ai::types::UserMessage::new(
                 rpi_ai::types::UserContent::Text(crate::prompt::wrap_user_query(
                     "login is broken",

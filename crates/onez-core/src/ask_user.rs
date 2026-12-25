@@ -9,12 +9,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use rpi_agent::types::TextContentOrImage;
-use rpi_agent::{AgentError, AgentTool, AgentToolResult, ToolResultPartial};
 use rpi_ai::types::{Schema, Tool};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
+
+use crate::engine::{
+    AgentError, AgentTool, AgentToolResult, TextContentOrImage, ToolExecutionMode,
+    ToolResultPartial,
+};
 
 /// Model-facing name of the structured user question tool.
 pub const ASK_USER_QUESTION_TOOL: &str = "AskUserQuestion";
@@ -505,8 +508,8 @@ impl AgentTool for AskUserQuestionTool {
         ASK_USER_QUESTION_TOOL
     }
 
-    fn execution_mode(&self) -> rpi_agent::ToolExecutionMode {
-        rpi_agent::ToolExecutionMode::Sequential
+    fn execution_mode(&self) -> ToolExecutionMode {
+        ToolExecutionMode::Sequential
     }
 
     async fn execute(
@@ -758,7 +761,7 @@ mod tests {
         });
         assert_eq!(
             tool.execution_mode(),
-            rpi_agent::ToolExecutionMode::Sequential
+            ToolExecutionMode::Sequential
         );
         assert_eq!(tool.schema().name, ASK_USER_QUESTION_TOOL);
 

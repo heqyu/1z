@@ -455,7 +455,6 @@ impl OnezApp {
     fn on_agent_event(&mut self, session_id: &str, event: AgentEvent) {
         if let AgentEvent::MessageEnd {
             message: message @ AgentMessage::User(_),
-            ..
         } = &event
         {
             if let Some(run) = self.runs.get_mut(session_id) {
@@ -491,7 +490,7 @@ impl OnezApp {
                     ));
                 }
             }
-            AgentEvent::MessageStart { message, .. } => {
+            AgentEvent::MessageStart { message } => {
                 if let Some(run) = self.runs.get_mut(session_id) {
                     run.retry_notice = None;
                     if let AgentMessage::Assistant(assistant) = &message {
@@ -500,14 +499,14 @@ impl OnezApp {
                     }
                 }
             }
-            AgentEvent::MessageUpdate { message, .. } => {
+            AgentEvent::MessageUpdate { message } => {
                 if let Some(run) = self.runs.get_mut(session_id) {
                     run.retry_notice = None;
                     run.record_stream_update(&message, util::now_ms());
                     run.streaming = Some((*message).clone());
                 }
             }
-            AgentEvent::MessageEnd { message, .. } => match message {
+            AgentEvent::MessageEnd { message } => match message {
                 AgentMessage::Assistant(assistant) => {
                     if let Some(run) = self.runs.get_mut(session_id) {
                         run.streaming = None;

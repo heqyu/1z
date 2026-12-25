@@ -4,8 +4,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use rpi_agent::message::{AgentMessage, CustomMessage};
-use rpi_agent::ConvertToLlm;
+use crate::engine::{AgentMessage, ConvertToLlm, CustomMessage};
 use rpi_ai::provider::{CacheRetention, SimpleStreamOptions};
 use rpi_ai::types::{Content, Context, Message, StopReason, UserContent, UserMessage};
 use serde::{Deserialize, Serialize};
@@ -1062,7 +1061,7 @@ mod tests {
         assert_eq!(active_context_messages(&active).len(), 1);
 
         // Non-conversation custom messages are dropped.
-        let custom = AgentMessage::Custom(rpi_agent::CustomMessage::new(
+        let custom = AgentMessage::Custom(CustomMessage::new(
             "other",
             vec![Content::text("ignore me")],
             serde_json::json!({}),

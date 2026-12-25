@@ -33,7 +33,7 @@ pub use server::{
 /// Turns an [`AppConfig`] snapshot into the provider/model binding for one turn.
 pub type Resolver = Arc<dyn Fn(&AppConfig) -> Result<RunBinding, String> + Send + Sync>;
 
-/// Default resolver using `rpi-runtime` config resolution (reads credentials from config/env).
+/// Default resolver using provider config resolution (reads credentials from config/env).
 pub fn default_resolver() -> Resolver {
     Arc::new(|config: &AppConfig| {
         config.resolve().map(|resolved| RunBinding::from_resolved(&resolved))

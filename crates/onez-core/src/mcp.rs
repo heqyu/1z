@@ -1,4 +1,4 @@
-//! Minimal MCP (Model Context Protocol) client over stdio, exposing remote tools as pi-rust
+//! Minimal MCP (Model Context Protocol) client over stdio, exposing remote tools as engine
 //! [`AgentTool`]s.
 //!
 //! Global configuration is reused from CodeBuddy's shared `mcp.json` (`~/.codebuddy/.mcp.json`,
@@ -13,8 +13,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rpi_agent::types::TextContentOrImage;
-use rpi_agent::{AgentError, AgentTool, AgentToolResult, ToolResultPartial};
 use rpi_ai::types::{Schema, Tool};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -23,6 +21,9 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
+use crate::engine::{
+    AgentError, AgentTool, AgentToolResult, TextContentOrImage, ToolResultPartial,
+};
 use crate::paths::AppPaths;
 use crate::util;
 
@@ -1619,7 +1620,7 @@ async fn sse_post_notification(sse: &SseBackend, message: &Value) -> Result<(), 
     Ok(())
 }
 
-/// An MCP tool adapted to pi-rust's [`AgentTool`] interface.
+/// An MCP tool adapted to the engine [`AgentTool`] interface.
 pub struct McpTool {
     schema: Tool,
     remote_name: String,
@@ -1928,7 +1929,7 @@ mod tests {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     use std::time::Instant;
 
-    use rpi_agent::message::AgentMessage;
+    use crate::engine::AgentMessage;
     use rpi_ai::providers::faux::{FauxProvider, FauxScript};
 
     use crate::agent::{AgentService, RunBinding, RunRequest, UiEvent};

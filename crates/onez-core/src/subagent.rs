@@ -10,11 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rpi_agent::message::AgentMessage;
-use rpi_agent::types::{BeforeToolCallResult, TextContentOrImage};
-use rpi_agent::{
-    AgentBuilder, AgentError, AgentEvent, AgentTool, AgentToolResult, BeforeToolCall,
-    ToolResultPartial,
+use crate::engine::{
+    AgentBuilder, AgentError, AgentEvent, AgentMessage, AgentTool, AgentToolResult,
+    BeforeToolCall, BeforeToolCallResult, TextContentOrImage, ToolResultPartial,
 };
 use rpi_ai::types::{Content, Schema, Tool, Usage};
 use rpi_tools::{create_read_tool, ExecutionToolContext, OsExecutionEnv};
@@ -544,7 +542,10 @@ async fn execute_subagent(
         image_processor: Some(Arc::new(crate::image::OriginalImageProcessor)),
         ..rpi_tools::ReadToolOptions::default()
     };
-    let tools: Vec<Arc<dyn AgentTool>> = vec![create_read_tool(&ctx, Some(read_options)), shell_tool];
+    let tools: Vec<Arc<dyn AgentTool>> = vec![
+        crate::agent::adapt_builtin_tool(create_read_tool(&ctx, Some(read_options))),
+        shell_tool,
+    ];
     let template = load_subagent_template(&runtime.paths, kind);
     let review_rules = (kind == SubagentKind::Review)
         .then(|| load_project_review_rules(&runtime.workspace))
@@ -579,7 +580,7 @@ async fn execute_subagent(
     let provider = binding.provider.clone();
     let session_id = runtime.session_id.clone();
     let turn_request_id = runtime.turn_request_id.clone();
-    let stream_fn = rpi_agent::async_stream_fn(move |model, ctx, opts| {
+    let stream_fn = crate::engine::async_stream_fn(move |model, ctx, opts| {
         let provider = provider.clone();
         let mut opts = opts.clone();
         crate::request_trace::apply_request_headers(
@@ -708,7 +709,6 @@ async fn execute_subagent(
             content: vec![TextContentOrImage::text(content)],
             details,
             usage: Some(total_usage),
-            added_tool_names: Vec::new(),
             terminate: false,
         })));
     }
@@ -743,7 +743,6 @@ async fn execute_subagent(
                 content: vec![TextContentOrImage::text(content)],
                 details,
                 usage: Some(total_usage),
-                added_tool_names: Vec::new(),
                 terminate: false,
             })));
         }
@@ -771,7 +770,6 @@ async fn execute_subagent(
             content: vec![TextContentOrImage::text(content)],
             details,
             usage: Some(total_usage),
-            added_tool_names: Vec::new(),
             terminate: false,
         })));
     }
@@ -800,7 +798,6 @@ async fn execute_subagent(
         content: vec![TextContentOrImage::text(content)],
         details,
         usage: Some(total_usage),
-        added_tool_names: Vec::new(),
         terminate: false,
     })
 }
@@ -910,11 +907,17 @@ fn build_child_shell_tool(
             }
         }
         if name == "powershell" {
-            return (name.to_string(), rpi_tools::create_powershell_tool(ctx));
+            return (
+                name.to_string(),
+                crate::agent::adapt_builtin_tool(rpi_tools::create_powershell_tool(ctx)),
+            );
         }
     }
     let _ = workspace;
-    (name.to_string(), rpi_tools::create_bash_tool(ctx, None))
+    (
+        name.to_string(),
+        crate::agent::adapt_builtin_tool(rpi_tools::create_bash_tool(ctx, None)),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -980,7 +983,6 @@ impl ChildProgress {
             }
             AgentEvent::MessageEnd {
                 message: AgentMessage::Assistant(assistant),
-                ..
             } => {
                 self.model_calls = self.model_calls.saturating_add(1);
                 if let Some(started_at) = self.model_started_at.take() {

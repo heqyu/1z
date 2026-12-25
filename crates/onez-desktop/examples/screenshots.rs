@@ -24,7 +24,7 @@ mod onez_ai_types {
     pub use rpi_ai::types::*;
 }
 mod onez_agent_msg {
-    pub use rpi_agent::message::AgentMessage;
+    pub use onez_core::types::AgentMessage;
 }
 
 fn now_ms() -> i64 {
@@ -180,7 +180,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     write_file(
         &project.join(".1z/memory/MEMORY.md"),
-        "- [UI 技术栈](ui_stack.md) — 前端只使用 CPUI，不引入 Web 前端或 GPU 渲染依赖\n- [运行时](runtime.md) — 智能体运行时基于 pi-rust（rpi-agent / rpi-ai / rpi-tools / rpi-runtime）\n",
+        "- [UI 技术栈](ui_stack.md) — 前端只使用 CPUI，不引入 Web 前端或 GPU 渲染依赖\n- [运行时](runtime.md) — 智能体运行时基于 pi-rust（rpi-ai / rpi-tools）\n",
     );
     write_file(
         &project.join(".1z/memory/ui_stack.md"),
@@ -188,7 +188,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     write_file(
         &project.join(".1z/memory/runtime.md"),
-        "---\nname: 运行时\ndescription: 智能体运行时基于 pi-rust（rpi-agent / rpi-ai / rpi-tools / rpi-runtime）\ntype: project\n---\n\n智能体运行时基于 pi-rust（rpi-agent / rpi-ai / rpi-tools / rpi-runtime）。\n",
+        "---\nname: 运行时\ndescription: 智能体运行时基于 pi-rust（rpi-ai / rpi-tools）\ntype: project\n---\n\n智能体运行时基于 pi-rust（rpi-ai / rpi-tools）。\n",
     );
     write_file(
         &home.join("memory/MEMORY.md"),
@@ -321,7 +321,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "deepseek-chat",
             ts - 560_000,
             vec![
-                Content::text("## 工程结构概览\n\n这个仓库由两个 crate 组成，职责清晰：\n\n- `crates/onez-core`：无界面的智能体内核，负责配置、技能、记忆、会话与运行服务。\n- `crates/onez-desktop`：基于 **CPUI** 的桌面界面，按帧重绘，只在状态变化时更新。\n\n核心执行链路如下：\n\n```rust\nOnezApp::send_current()\n    -> AgentService::start_run()\n    -> pi-rust Agent::prompt()\n    -> rpi-ai Provider::stream_simple()\n```\n\n> 所有模型调用都通过 `rpi-runtime` 解析凭证，界面层不需要关心协议差异。"),
+                Content::text("## 工程结构概览\n\n这个仓库由两个 crate 组成，职责清晰：\n\n- `crates/onez-core`：无界面的智能体内核，负责配置、技能、记忆、会话与运行服务。\n- `crates/onez-desktop`：基于 **CPUI** 的桌面界面，按帧重绘，只在状态变化时更新。\n\n核心执行链路如下：\n\n```rust\nOnezApp::send_current()\n    -> AgentService::start_run()\n    -> engine Agent::prompt()\n    -> rpi-ai Provider::stream_simple()\n```\n\n> 所有模型调用都通过 `provider` 模块解析凭证，界面层不需要关心协议差异。"),
                 tool_call(
                     "call_edit_1",
                     "edit",

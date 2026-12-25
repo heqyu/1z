@@ -2570,18 +2570,19 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "futures",
  "image",
  "image-webp",
  "indexmap 2.15.0",
  "reqwest",
  "rpi-agent",
  "rpi-ai",
- "rpi-runtime",
  "rpi-tools",
  "rusqlite",
  "serde",
  "serde_json",
  "similar",
+ "thiserror 1.0.69",
  "tokio",
  "tokio-util",
  "uuid",
@@ -2602,7 +2603,6 @@ dependencies = [
  "cpui-render",
  "cpui-test",
  "onez-core",
- "rpi-agent",
  "rpi-ai",
  "serde_json",
 ]
@@ -3149,20 +3149,6 @@ dependencies = [
  "libc",
  "serde_json",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rpi-runtime"
-version = "1.2.1"
-dependencies = [
- "async-trait",
- "indexmap 2.15.0",
- "reqwest",
- "rpi-ai",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tokio",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-//! Custom agent tools provided by 1z on top of the pi-rust built-ins.
+//! Custom agent tools provided by 1z on top of the built-in tools.
 //!
 //! `memory_read` / `memory_write` / `memory_delete` / `memory_list` implement CodeBuddy-style
 //! project and user memory (`MEMORY.md` index plus frontmatter topic files).
@@ -13,8 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use rpi_agent::types::TextContentOrImage;
-use rpi_agent::{AgentError, AgentTool, AgentToolResult, ToolResultPartial};
+use crate::engine::{
+    AgentError, AgentTool, AgentToolResult, TextContentOrImage, ToolResultPartial,
+};
 use rpi_ai::types::{Schema, Tool};
 use rpi_tools::truncate::{
     truncate_tail, TruncationOptions, TruncationResult, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES,

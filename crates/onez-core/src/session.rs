@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rpi_agent::message::AgentMessage;
+use crate::engine::AgentMessage;
 use rpi_ai::types::{Api, AssistantMessage, Content, StopReason, ToolCall, UserContent, UserMessage};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};

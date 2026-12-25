@@ -1,17 +1,20 @@
-//! The agent run service: drives pi-rust agents on a background Tokio runtime and reports
+//! The agent run service: drives engine agents on a background Tokio runtime and reports
 //! progress to the UI as [`UiEvent`]s.
 //!
-//! Each session has at most one active *run*. A run drives a pi-rust `Agent`:
+//! Each session has at most one active *run*. A run drives an [`crate::engine::Agent`]:
 //! - the first turn prompts the agent with the user's message;
 //! - while a run is active, additional user messages are always injected via `steer_message`,
-//!   which calls `Agent::steer` so pi-rust delivers them before the next model call without
+//!   which calls `Agent::steer` so the engine delivers them before the next model call without
 //!   interrupting the current output or tool batch;
 //! - "停止" aborts the current turn and ends the run (cancelling any pending `AskUserQuestion` wait).
 
 mod context;
 mod queue;
 mod runner;
+mod tool_adapter;
 mod tools;
+
+pub(crate) use tool_adapter::adapt_builtin_tool;
 
 pub use context::{
     assemble_system_prompt, assemble_system_prompt_for, assemble_system_prompt_for_session,
@@ -25,12 +28,10 @@ pub use runner::STREAM_STALL_CONTINUE_PROMPT;
 pub use tools::{active_tool_names, active_tool_names_for, ptc_shell_tool_name};
 
 use crate::config::{AppConfig, SessionModelConfig};
+use crate::engine::{Agent, AgentEvent, AgentMessage};
 use crate::mode::{ModeState, WorkMode};
 use crate::paths::AppPaths;
 use queue::QueueState;
-use rpi_agent::events::AgentEvent;
-use rpi_agent::message::AgentMessage;
-use rpi_agent::Agent;
 use rpi_ai::types::ImageContent;
 use runner::run_loop;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -51,7 +52,7 @@ pub enum UiEvent {
         /// Title derived from the first prompt, replaced only while it still matches.
         fallback: String,
     },
-    /// Raw pi-rust agent event (streaming text, tool execution, ...).
+    /// Raw engine agent event (streaming text, tool execution, ...).
     Agent {
         session_id: String,
         event: AgentEvent,
@@ -193,8 +194,8 @@ pub struct RunBinding {
 }
 
 impl RunBinding {
-    /// Converts a `rpi-runtime` resolution into a run binding.
-    pub fn from_resolved(resolved: &rpi_runtime::ResolvedModel) -> RunBinding {
+    /// Converts a provider resolution into a run binding.
+    pub fn from_resolved(resolved: &crate::provider::ResolvedModel) -> RunBinding {
         RunBinding {
             provider: resolved.provider.clone(),
             model: resolved.model.clone(),

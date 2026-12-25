@@ -1,7 +1,7 @@
 //! Pending steering messages and abort control for one active run.
 
 use super::{AgentService, UiEvent};
-use rpi_agent::message::AgentMessage;
+use crate::engine::AgentMessage;
 use rpi_ai::types::{UserContent, UserMessage};
 use std::collections::VecDeque;
 
@@ -65,7 +65,7 @@ impl QueueState {
 }
 
 impl AgentService {
-    /// Injects a user message into the running session via `Agent::steer`, so pi-rust delivers
+    /// Injects a user message into the running session via `Agent::steer`, so the engine delivers
     /// it before the next model call without interrupting the current output or tool batch.
     pub fn steer_message(&self, session_id: &str, text: String) -> Result<(), String> {
         if text.trim().is_empty() {

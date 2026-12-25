@@ -1,8 +1,8 @@
 //! 1z core: the headless agent runtime behind the 1z desktop app.
 //!
-//! Built on [`pi-rust`](https://github.com/bigfish1913/pi-rust): `rpi-ai` for provider
-//! streaming, `rpi-runtime` for model catalogs and credential resolution, `rpi-agent` for the
-//! agent loop and `rpi-tools` for the built-in file and shell tools.
+//! Provider streaming layers on `rpi-ai`; [`provider`] owns model catalogs, credential resolution
+//! and execution bindings, [`engine`] owns the agent loop, and `rpi-tools` provides the built-in
+//! file and shell tools.
 //!
 //! On top of those it adds what an agent IDE needs:
 //! - [`config`]: app settings, provider definitions and model selection
@@ -25,6 +25,7 @@ pub mod config;
 pub mod context;
 pub mod daemon;
 pub mod diff;
+pub mod engine;
 pub mod image;
 pub mod markdown;
 pub mod mcp;
@@ -32,6 +33,7 @@ pub mod memory;
 pub mod mode;
 pub mod paths;
 pub mod prompt;
+pub mod provider;
 pub mod request_trace;
 pub mod session;
 pub mod skills;
@@ -52,11 +54,9 @@ pub use rpi_ai::ThinkingLevel;
 pub use session::{Session, SessionStore, SessionSummary};
 pub use todo::{TodoItem, TodoStatus, TodoSummary};
 
-/// Re-exports of pi-rust message and event types used by frontends.
+/// Re-exports of engine message and event types used by frontends.
 pub mod types {
-    pub use rpi_agent::events::AgentEvent;
-    pub use rpi_agent::message::AgentMessage;
-    pub use rpi_agent::types::{AgentToolResult, TextContentOrImage};
+    pub use crate::engine::{AgentEvent, AgentMessage, AgentToolResult, TextContentOrImage};
     pub use rpi_ai::types::{
         Api, AssistantMessage, Content, ImageContent, StopReason, ThinkingContent, ToolCall,
         ToolCallType, ToolResultMessage, ToolResultRole, UserContent, UserMessage,

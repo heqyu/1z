@@ -1,6 +1,6 @@
 # 1z · 桌面智能体 IDE（pi-rust × CPUI）
 
-1z 是一个用 Rust 编写的原生桌面编码智能体应用：内核基于 [pi-rust](https://github.com/bigfish1913/pi-rust)（`rpi-agent` / `rpi-ai` / `rpi-tools` / `rpi-runtime`），界面使用 [CPUI](../cpui)（纯 CPU 渲染的立即模式原生 UI 框架，无 WebView、无 GPU 依赖）。界面与交互向 CodeBuddy / Cursor / 反重力等主流 Agent IDE 对齐，并针对「快」做了取舍：按帧差量重绘、后台 Tokio 运行时流式推送，空闲时不占 CPU。
+1z 是一个用 Rust 编写的原生桌面编码智能体应用：内核基于 [pi-rust](https://github.com/bigfish1913/pi-rust)（`rpi-ai` / `rpi-tools`）与自研的 provider / engine 模块，界面使用 [CPUI](../cpui)（纯 CPU 渲染的立即模式原生 UI 框架，无 WebView、无 GPU 依赖）。界面与交互向 CodeBuddy / Cursor / 反重力等主流 Agent IDE 对齐，并针对「快」做了取舍：按帧差量重绘、后台 Tokio 运行时流式推送，空闲时不占 CPU。
 
 ![欢迎页](docs/screenshots/01_welcome_light.png)
 
@@ -68,7 +68,7 @@
 - **结构化提问（`AskUserQuestion` 工具）**：在人机协作与空白模式下可用（PTC 仅单个 shell，不注册），工具执行模式为 `Sequential`（不与其他工具并行阻塞）。当模型遇到离散选项需要用户拍板、需求存在影响实现方向且无法自行查证的歧义、多条路径尝试后受阻需要用户选择前进方向、或涉及删除/推送/共享配置等需确认后果时，可调用 `AskUserQuestion` 一次性提出 1–4 个问题（每题 2–4 个带说明的选项、`header` 短标签、`multiSelect` 多选），系统提示词（`prompts/modes/collab.md` 的 `## Tools`）明确列出上述触发场景并约束小决定自行默认、能用工具查到的事实不要问。问题通过 daemon 的 `QuestionRequested` / `QuestionResolved` 事件与 `RunSnapshot.pending_question` 同步到所有前端，支持断线重连恢复待答卡片；客户端应答通过 `Request::AnswerQuestion` / `Request::SkipQuestion`（协议版本升至 7）。桌面端在输入框上方展示问题卡片（点选、多选、自定义输入、提交、跳过），等待作答期间锁定普通输入与 steer、侧边栏会话状态显示「等待中」，点「停止」或按 `Esc` 仍可中止整轮；CLI 在终端逐题提示输入序号、逗号分隔多选、自定义文字、`s` 跳过整批或直接回车跳过本题（stdin 关闭时自动跳过避免挂起）。用户跳过则模型自行决定并说明；用户中止则工具返回 `Abort` 结束运行。等待用户作答的耗时累计到会话轨迹的 `SessionTrace.wait_user_ms`。
 - **任务清单与进度展示（`todo_write` 工具）**：多步或复杂任务中，智能体可调用 `todo_write`（对齐 Claude Code `TodoWrite` 体验：全量更新任务列表，支持 `pending` / `in_progress` / `completed` / `cancelled` 与 `activeForm` 进行中描述）。任务清单随会话持久化到 `sessions.db`（分叉与回退自动同步到对应时间点的清单状态），通过 daemon 的 `TodosUpdated` 事件实时推送到桌面端与 CLI，并在右侧「概览」顶部以进度条、状态标签和可折叠清单实时展示任务进度。
 - **MCP（复用 CodeBuddy 配置 + 会话级禁用）**：仅支持全局 MCP 配置，直接复用 CodeBuddy 的共享 `mcp.json`、不新建 1z 自己的文件：按 CodeBuddy 优先级取第一个存在的 `~/.codebuddy/.mcp.json` → `~/.codebuddy/mcp.json` → `~/.codebuddy.json`，都不存在时默认使用 `~/.codebuddy/mcp.json`。配置文件支持 JSONC（`//`、`/* */` 注释与尾随逗号），格式为 `{"mcpServers": {名称: {...}}}`，支持 stdio（`command` / `args` / `env`）、Streamable HTTP 与旧版 HTTP+SSE（`url` / `headers` / `timeout` / `transportType`，缺省 `transportType` 自动先试 Streamable HTTP 再回退 SSE），以及 `disabled` 开关；「设置 → MCP 服务」只读展示解析结果与传输类型，右上角「配置 MCP」按钮直接用系统默认文本编辑器打开该文件（不存在时创建空配置），保存后下一轮自动生效。每轮运行会连接全局未禁用且未被当前会话禁用的服务（Streamable HTTP 走 `Mcp-Session-Id` 会话头与 JSON/SSE 响应，旧版 SSE 走 `endpoint` 事件 + 消息 POST），完成 `initialize` 握手并 `tools/list`，把远程工具以 `mcp__<服务>__<工具>` 暴露给智能体，调用时转发 `tools/call`（文本结果截断至 24K 字符，`isError` 作为失败输出展示），工具卡片显示 `MCP · <工具>` 与 `服务 · 参数摘要`。在右侧「配置 → MCP 服务」里可按当前会话逐项开关；禁用列表随会话保存且分叉继承，修改后从下一轮生效。启动、握手或请求失败的服务会被跳过；未知传输类型标记为「不支持」并跳过，不影响内置工具。CodeBuddy 配置里的 `fastsh` MCP（`fastsh.exe mcp`）与 1z 内置的 `fastsh` 终端工具能力重复，会自动标记为「已内置」并跳过（不改动配置文件，也不出现在会话开关中），避免向模型重复注册终端工具。
-- **多模型服务商**：复用 `rpi-runtime` 的模型目录与凭证解析。已移除内置 Anthropic / OpenAI 服务商，只展示用户在「设置 → 模型」中配置的服务商；支持添加任意 OpenAI 兼容（Chat Completions）、OpenAI Responses、Anthropic Messages 协议的服务商。服务商弹窗里逐个模型配置 **上下文窗口**（如 `128K` / `1M` / `1048576`）、**思考强度**（逗号分隔，如 `off,high`、`off,low,medium,high`，或厂商自定义档位如 `no_think`；留空表示该模型不支持思考）与 **图片输入**（勾选「图片」即模型定义 `input` 包含 `image`，对话图片与 `read` 工具图片才会发送给模型），也可在 `~/.1z/config.json` 中补充 `thinkingLevelMap` / `compat` 等高级项。
+- **多模型服务商**：模型目录与凭证解析由内核 `provider` 模块（`provider.rs` 与 `provider/`）提供。只展示用户在「设置 → 模型」中配置的服务商；支持添加任意 OpenAI 兼容（Chat Completions）、OpenAI Responses、Anthropic Messages 协议的服务商。服务商弹窗里逐个模型配置 **上下文窗口**（如 `128K` / `1M` / `1048576`）、**思考强度**（逗号分隔，如 `off,high`、`off,low,medium,high`，或厂商自定义档位如 `no_think`；留空表示该模型不支持思考）与 **图片输入**（勾选「图片」即模型定义 `input` 包含 `image`，对话图片与 `read` 工具图片才会发送给模型），也可在 `~/.1z/config.json` 中补充 `thinkingLevelMap` / `compat` 等高级项。
 - **思考强度跟随模型配置**：输入框工具栏的思考强度菜单只列出当前模型声明支持的档位（不支持的模型直接隐藏），默认取模型支持的中/高档位；用户选择会记住，且**按会话隔离**——每个会话在 `Session.model_config` 中保存自己的模型、思考强度与上下文预算，修改 A 会话的配置不会影响 B 会话（新会话创建时复制当前全局默认值作为起点，之后各自独立）；没有打开会话时修改的是新任务的全局默认值（`config.json` 的 `default_provider` / `default_model` / `thinking_by_model` / `context_window_by_model`）。不同厂商、不同模型的档位与上下文长度以各自配置为准（例如 Hy4 flash：1M 上下文，默认 `high`，支持 `high` / `off`）。运行前按会话自己的模型与思考强度构造请求。
 - **上下文窗口可调（按模型、按会话）**：同一个模型可以在「模型配置的上下文窗口」以内选择更小的上下文预算（最低 32K，例如 1M 模型提供 `300K` / `600K` / `1M` 三档，512K 模型提供 `150K` / `300K` / `512K`），选择按会话保存到 `Session.model_config`（`context_window_by_model`），切换到其他会话或重启后各自保持。入口在输入框工具栏：思考强度旁显示当前上下文预算的下拉菜单（列出模型档位），以及圆形进度环（悬停显示上下文构成：系统提示词 / 工具及子智能体 / 对话消息 / 连接器及 MCP / 技能，点击弹出上下文预算滑杆）；选择模型原生上限时清除覆盖项，模型配置改小时自动按新上限封顶。该预算不是模型 API 参数，而是客户端预算：用于上下文进度百分比（`已用 / 预算`、70% / 90% 变色）和下一步请求裁剪——每轮发送前按当前生效上下文 + 系统提示词 / 工具定义估算，超出预算时从模型请求中丢弃最早的完整轮次（保留最近一次压缩摘要作为锚点、始终保留最新一轮，工具调用与其结果成组保留），界面与 `sessions.db` 中的完整历史不变；所有历史仍按完整记录统计 Token 与轨迹。需要摘要式压缩时仍可手动执行 `/compact`。
 - **上下文进度与自动压缩**：输入框工具栏以圆形进度环展示当前上下文占比（70% / 90% 以上变色），数字 `上下文 xx%` 同时作为无障碍名称；悬停进度环弹出上下文用量卡片，显示百分比、已使用 / 窗口 tokens、分段占比条与五类构成（系统提示词、工具及子智能体、对话消息、连接器及 MCP、技能）的估算 tokens。右侧「概览」顶部展示当前模型、上下文长度与思考强度（运行中 / 空闲状态；空闲时在输入框工具栏修改），上下文构成卡片用同一组数据展示更细的分类（工具输出、对话与思考、工具定义、技能与项目指令、系统提示词、连接器及 MCP）。窗口长度取当前模型配置的上下文窗口，若用户设置了更小的上下文预算则取该预算；已用 token 优先取最近一次有效响应的真实 usage，其后的新消息 / 工具结果按文本长度估算，流式输出时包含当前回复；尚无可用 usage（新会话或刚完成 `/compact`）时按当前生效上下文估算并计入系统提示词与工具定义（中文等 CJK 字符按约 1 token/字估算），避免压缩后严重低估。所有 token 数量统一以 K / M 单位显示（如 `422.9K / 1M`、`Tokens: 381.7K`；接近 1M 的数值会正确进位为 `1M` 而不是 `1024K`）。**自动压缩机制**：估算的下一轮请求占用达到上下文预算的 **90%** 时自动调用当前模型生成结构化摘要并追加为检查点（`compact::should_auto_compact`）；在每轮发送前（运行中）与回合结束后 / 切换模型或上下文预算导致当前会话超过阈值时（空闲时）触发，期间输入框上方显示「正在自动压缩上下文（上下文超过 90% 阈值）…」横幅并弹出提示，完成后提示 `已自动压缩上下文（超过 90% 阈值）：X → Y tokens` 并追加可展开的「上下文已压缩」摘要卡片；摘要失败时提示用户并回退到按预算裁剪较早完整轮次，不中断当前任务。
@@ -196,7 +196,7 @@ prompts/
 
 crates/
 ├── onez-core/      无界面内核（可独立作为库使用）
-│   ├── config.rs    AppConfig(~/.1z/config.json)（含按模型思考强度与上下文预算、用户级任务预设 presets、快捷键、职责 role 与 last_mode）、服务商表单、模型目录、rpi-runtime 解析、上下文预算档位
+│   ├── config.rs    AppConfig(~/.1z/config.json)（含按模型思考强度与上下文预算、用户级任务预设 presets、快捷键、职责 role 与 last_mode）、服务商表单、模型目录、provider 解析、上下文预算档位
 │   ├── mode.rs     工作模式定义（blank / collab / ptc）、ModeState、职责解析与回退提示语
 │   ├── checkpoint.rs 工作区快照影子 git 仓库（创建、变更列表、文件回读、回退、审查命令）
 │   ├── diff.rs      write / edit 文件快照（old/new/meta）、行数统计、unified patch 与 Diff 程序命令拼装
@@ -240,12 +240,12 @@ onez-desktop（OnezApp）或 1z-cli
         └─ 1z-daemon 进程
              ├─ 每轮从磁盘重载模型配置
              ├─ AgentService (onez-core, Tokio 后台线程)
-             │    ├─ rpi_runtime::RuntimeConfig::resolve  → ResolvedModel(provider, model, thinking)
+             │    ├─ crate::provider::RuntimeConfig::resolve  → ResolvedModel(provider, model, thinking)
              │    ├─ 每轮重载提示词模板 → assemble_system_prompt_with（静态）；会话首轮生成会话上下文（sessionContext 消息）
              │    ├─ 组装工具：人机协作模式为 rpi-tools(read 接入 OriginalImageProcessor 读取图片 / write / edit) + fastsh（Windows 且已安装，否则 bash/powershell）+ todo_write + memory_read / memory_write / memory_delete / memory_list + 只读 subagent，并连接 MCP；空白模式相同但不注册 subagent；PTC 只给一个 shell 工具
              │    ├─ PTC 模式在运行前创建工作区快照
              │    ├─ 按当前模型的上下文预算裁剪发送给模型的历史（保留摘要锚点与最近轮次；可见历史不变）
-             │    └─ rpi_agent::AgentBuilder → Agent::prompt_message(UserMessage：文本 + 图片 Blocks) → 流式 AssistantMessageEvent
+             │    └─ crate::engine::AgentBuilder → Agent::prompt_message(UserMessage：文本 + 图片 Blocks) → 流式 AssistantMessageEvent
              └─ 会话协调线程：把 MessageEnd / TurnSettled / RunFinished 增量写入 sessions.db（新消息只追加 payload 与映射，不重写历史）
                   ├─ 按事件累计 SessionTrace 与逐轮 TurnTrace/TraceEvent（模型 / 工具 / 等待耗时、首字与首次回复采样、每轮模型响应与工具执行事件）并广播 TraceUpdated
                   └─ 更新运行快照并广播 UiEventWire（订阅端断线重连可拿快照；前端 Waker 唤醒重绘）
@@ -294,5 +294,5 @@ cargo run -p onez-desktop --example screenshots -- target/screenshots   # 离屏
 ## 许可与致谢
 
 - 本项目：MIT。
-- [pi-rust](https://github.com/bigfish1913/pi-rust)：MIT，提供 `rpi-ai`、`rpi-agent`、`rpi-tools`、`rpi-runtime` 及技能 / 系统提示词的设计参考。
+- [pi-rust](https://github.com/bigfish1913/pi-rust)：MIT，提供 `rpi-ai`、`rpi-tools` 及技能 / 系统提示词的设计参考。
 - [CPUI](../cpui)：Apache-2.0，原生 CPU 渲染 UI 框架与测试台。

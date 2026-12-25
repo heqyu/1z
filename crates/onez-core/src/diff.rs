@@ -10,14 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rpi_agent::{
-    AgentError, AgentTool, AgentToolResult, ToolExecutionMode, ToolResultPartial,
-};
 use rpi_ai::types::Tool;
 use serde::{Deserialize, Serialize};
 use similar::{ChangeTag, TextDiff};
 use tokio_util::sync::CancellationToken;
 
+use crate::engine::{
+    AgentError, AgentTool, AgentToolResult, ToolExecutionMode, ToolResultPartial,
+};
 use crate::paths::AppPaths;
 
 /// Kind of change derived from whether the file existed before and after the mutation.
@@ -778,7 +778,7 @@ mod tests {
         let env = Arc::new(OsExecutionEnv::with_cwd(workspace.clone()));
         let ctx = ExecutionToolContext::new(env.clone(), Some(env));
         let tool = SnapshotTool::new(
-            create_write_tool(&ctx),
+            crate::agent::adapt_builtin_tool(create_write_tool(&ctx)),
             paths.clone(),
             workspace.clone(),
             "s-snap".into(),

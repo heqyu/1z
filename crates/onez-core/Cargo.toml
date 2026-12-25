@@ -7,10 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-rpi-ai.workspace = true
+rpi-ai = { workspace = true, features = ["providers"] }
 rpi-agent.workspace = true
 rpi-tools.workspace = true
-rpi-runtime.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 async-trait.workspace = true
@@ -25,3 +24,5 @@ rusqlite.workspace = true
 uuid.workspace = true
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 image-webp = "0.2"
+futures.workspace = true
+thiserror.workspace = true

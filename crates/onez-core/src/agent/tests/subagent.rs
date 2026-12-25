@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::subagent::{SubagentLimits, SubagentRuntime, SubagentTool};
-use rpi_agent::AgentTool;
+use crate::engine::AgentTool;
 use rpi_ai::providers::faux::{faux_assistant_message, FauxBlock, FauxScript, FauxStep};
 use rpi_ai::types::{
     AssistantMessage, Content, Message, StopReason, ToolCall, ToolCallType, UserContent,
@@ -623,7 +623,7 @@ async fn subagent_timeout_returns_structured_error() {
         )
         .await
         .expect_err("timeout should fail the subagent");
-    let rpi_agent::AgentError::StructuredTool(result) = err else {
+    let crate::engine::AgentError::StructuredTool(result) = err else {
         panic!("expected structured timeout error, got {err:?}");
     };
     assert_eq!(result.details["failure_kind"], "timeout");

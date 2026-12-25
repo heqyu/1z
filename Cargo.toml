@@ -15,7 +15,6 @@ rust-version = "1.88"
 rpi-ai = { path = "../deps/pi-rust/crates/rpi-ai" }
 rpi-agent = { path = "../deps/pi-rust/crates/rpi-agent" }
 rpi-tools = { path = "../deps/pi-rust/crates/rpi-tools" }
-rpi-runtime = { path = "../deps/pi-rust/crates/rpi-runtime" }
 # Local CPUI checkout used as the native UI framework.
 cpui = { path = "../cpui/crates/cpui" }
 cpui-render = { path = "../cpui/crates/cpui-render" }
@@ -33,6 +32,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 base64 = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
+futures = "0.3"
+thiserror = "1"
 
 [profile.dev]
 debug = "line-tables-only"

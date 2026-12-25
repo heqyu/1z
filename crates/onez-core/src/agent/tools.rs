@@ -1,13 +1,14 @@
 //! Keep model-facing tool names and the actual built-in tools in sync across work modes.
 
 use super::{Notify, UiEvent};
+use crate::agent::adapt_builtin_tool;
 use crate::diff::SnapshotTool;
+use crate::engine::AgentTool;
 use crate::mode::WorkMode;
 use crate::paths::AppPaths;
 use crate::tools::{
     MEMORY_DELETE_TOOL, MEMORY_LIST_TOOL, MEMORY_READ_TOOL, MEMORY_WRITE_TOOL, TODO_WRITE_TOOL,
 };
-use rpi_agent::AgentTool;
 use rpi_tools::{
     create_bash_tool, create_edit_tool, create_read_tool, create_write_tool, ExecutionToolContext,
     OsExecutionEnv,
@@ -116,11 +117,11 @@ fn ptc_shell_tool(ctx: &ExecutionToolContext, workspace: &std::path::Path) -> Ar
             ));
         }
         if !git_bash_available() {
-            return rpi_tools::create_powershell_tool(ctx);
+            return adapt_builtin_tool(rpi_tools::create_powershell_tool(ctx));
         }
     }
     let _ = workspace;
-    create_bash_tool(ctx, None)
+    adapt_builtin_tool(create_bash_tool(ctx, None))
 }
 
 pub(super) fn build_tools(
@@ -140,13 +141,13 @@ pub(super) fn build_tools(
         return vec![ptc_shell_tool(&ctx, workspace)];
     }
     let write: Arc<dyn AgentTool> = Arc::new(SnapshotTool::new(
-        create_write_tool(&ctx),
+        adapt_builtin_tool(create_write_tool(&ctx)),
         paths.clone(),
         workspace.to_path_buf(),
         session_id.to_string(),
     ));
     let edit: Arc<dyn AgentTool> = Arc::new(SnapshotTool::new(
-        create_edit_tool(&ctx),
+        adapt_builtin_tool(create_edit_tool(&ctx)),
         paths.clone(),
         workspace.to_path_buf(),
         session_id.to_string(),
@@ -155,11 +156,14 @@ pub(super) fn build_tools(
         image_processor: Some(Arc::new(crate::image::OriginalImageProcessor)),
         ..rpi_tools::ReadToolOptions::default()
     };
-    let mut tools: Vec<Arc<dyn AgentTool>> =
-        vec![create_read_tool(&ctx, Some(read_options)), write, edit];
+    let mut tools: Vec<Arc<dyn AgentTool>> = vec![
+        adapt_builtin_tool(create_read_tool(&ctx, Some(read_options))),
+        write,
+        edit,
+    ];
     // On Windows, prefer fastsh for shell commands: it runs POSIX syntax in-process for its
     // builtins instead of spawning bash.exe / powershell.exe per call. Fall back to the
-    // pi-rust shell tools when fastsh is not installed.
+    // built-in shell tools when fastsh is not installed.
     #[cfg(windows)]
     {
         if let Some(fastsh) = crate::tools::find_fastsh() {
@@ -168,12 +172,12 @@ pub(super) fn build_tools(
                 workspace.to_path_buf(),
             )));
         } else {
-            tools.push(create_bash_tool(&ctx, None));
-            tools.push(rpi_tools::create_powershell_tool(&ctx));
+            tools.push(adapt_builtin_tool(create_bash_tool(&ctx, None)));
+            tools.push(adapt_builtin_tool(rpi_tools::create_powershell_tool(&ctx)));
         }
     }
     #[cfg(not(windows))]
-    tools.push(create_bash_tool(&ctx, None));
+    tools.push(adapt_builtin_tool(create_bash_tool(&ctx, None)));
     let notify_todos = notify.clone();
     let todo_session_id = session_id.to_string();
     tools.push(Arc::new(crate::tools::TodoWriteTool::new(move |todos| {

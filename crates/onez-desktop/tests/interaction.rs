@@ -175,7 +175,6 @@ fn turn_started_prompt_is_not_duplicated_by_agent_echo() {
         events.push_back(AppEvent::Ui(UiEvent::Agent {
             session_id,
             event: AgentEvent::MessageEnd {
-                message_id: None,
                 message: AgentMessage::User(UserMessage::new(
                     user_content("分析这个工程"),
                     1,

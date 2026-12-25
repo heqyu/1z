@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use rpi_agent::message::AgentMessage;
+use crate::engine::AgentMessage;
 use rpi_ai::types::Content;
 use serde::{Deserialize, Serialize};
 

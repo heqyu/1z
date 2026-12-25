@@ -1,17 +1,18 @@
-//! App configuration, provider/model catalog and resolution through `rpi-runtime`.
+//! App configuration, provider/model catalog and model resolution.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use rpi_ai::ThinkingLevel;
 use rpi_ai::ThinkingLevelMap;
-use rpi_runtime::config::{AuthStore, ModelDefinition, ModelsConfig, ProviderConfig};
-use rpi_runtime::provider::ResolvedModel;
-use rpi_runtime::{ModelRequest, ProviderRegistry, RuntimeConfig, RuntimeSettings, ValueSource};
 use serde::{Deserialize, Serialize};
 
 use crate::mode::WorkMode;
 use crate::paths::AppPaths;
+use crate::provider::{
+    AuthStore, ModelDefinition, ModelRequest, ModelsConfig, ProviderConfig, ProviderRegistry,
+    ResolvedModel, RuntimeConfig, RuntimeSettings, ValueSource,
+};
 use crate::util::{new_id, os_user_name};
 
 /// Appearance preference stored in the config.
@@ -187,7 +188,7 @@ impl Default for AppConfig {
     }
 }
 
-/// Reads process environment variables for credentials (pi-runtime's `ValueSource`).
+/// Reads process environment variables for credentials and proxy configuration.
 pub struct EnvValues;
 
 impl ValueSource for EnvValues {
@@ -508,7 +509,7 @@ impl AppConfig {
         }
     }
 
-    /// The pi-runtime configuration equivalent of this app config.
+    /// The runtime configuration view of this app config.
     pub fn runtime_config(&self) -> RuntimeConfig {
         RuntimeConfig {
             models: self.models.clone(),
@@ -516,16 +517,12 @@ impl AppConfig {
             settings: RuntimeSettings {
                 default_provider: self.default_provider.clone(),
                 default_model: self.default_model.clone(),
-                // Thinking is resolved per model from its configuration in `resolve_with`.
-                default_thinking_level: None,
-                theme: None,
                 http_idle_timeout_ms: None,
             },
         }
     }
 
-    /// Models from configured providers. The built-in Anthropic and OpenAI catalogs are removed
-    /// (unless a provider with that id is explicitly configured by the user).
+    /// Models from configured providers in declaration order, with compatibility diagnostics.
     pub fn catalog(&self) -> (Vec<ModelInfo>, Vec<String>) {
         let registry = ProviderRegistry::default();
         let runtime = self.runtime_config();
@@ -533,10 +530,6 @@ impl AppConfig {
         let auth = runtime.auth_states(&registry, &EnvValues);
         let infos = models
             .into_iter()
-            .filter(|model| {
-                !is_removed_builtin(&model.provider)
-                    || self.models.providers.contains_key(&model.provider)
-            })
             .map(|model| {
                 let ready = auth
                     .get(&model.provider)
@@ -580,14 +573,6 @@ impl AppConfig {
         let mut resolved = runtime
             .resolve(&request, &registry, &EnvValues)
             .map_err(|err| describe_resolve_error(&err))?;
-        if is_removed_builtin(&resolved.model.provider)
-            && !self.models.providers.contains_key(&resolved.model.provider)
-        {
-            return Err(format!(
-                "内置服务商 \"{}\" 已移除。请在「设置 → 模型」中添加自定义服务商与 API Key。",
-                resolved.model.provider
-            ));
-        }
         let levels = resolved.model.supported_thinking_levels();
         let key = format!("{}/{}", resolved.model.provider, resolved.model.id);
         resolved.thinking_level = thinking_level_for_levels(&self.thinking_by_model, &key, &levels);
@@ -1118,8 +1103,8 @@ fn apply_model_form(def: &mut ModelDefinition, row: &ProviderModelForm) -> Resul
 }
 
 /// Turns a resolution failure into a message that tells the user what to do.
-pub fn describe_resolve_error(err: &rpi_runtime::ResolveError) -> String {
-    use rpi_runtime::ResolveError;
+pub fn describe_resolve_error(err: &crate::provider::ResolveError) -> String {
+    use crate::provider::ResolveError;
     match err {
         ResolveError::NoApiKey { .. } => {
             "未找到可用的模型凭证。请打开「设置 → 模型」添加服务商与 API Key。".to_string()
@@ -1149,11 +1134,6 @@ pub fn blank_provider_form() -> ProviderForm {
 /// Sorted provider ids for display (user-configured providers only).
 pub fn provider_ids(models: &ModelsConfig) -> Vec<String> {
     models.providers.keys().cloned().collect()
-}
-
-/// Built-in providers removed from 1z's catalog.
-fn is_removed_builtin(provider: &str) -> bool {
-    matches!(provider, "anthropic" | "openai")
 }
 
 /// Difficulty preset shown as the three "new task" buttons in the sidebar.
@@ -1344,7 +1324,7 @@ mod tests {
         let form = config.provider_form("gateway");
         assert!(form.models[0].supports_images);
         assert!(!form.models[1].supports_images);
-        // Catalog models carry the modality through rpi-runtime resolution.
+        // Catalog models carry the modality through provider resolution.
         let (catalog, _) = config.catalog();
         let vision = catalog
             .iter()
